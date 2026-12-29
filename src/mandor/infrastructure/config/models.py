@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import make_url
 from sqlalchemy.exc import ArgumentError
@@ -8,16 +8,16 @@ from sqlalchemy.exc import ArgumentError
 Text = Annotated[str, Field(min_length=1)]
 
 
-class _Section(BaseModel):
+class Section(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-class ServerSettings(_Section):
+class ServerSettings(Section):
     host: Text = "127.0.0.1"
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
 
 
-class StorageSettings(_Section):
+class StorageSettings(Section):
     url: str = "sqlite+aiosqlite:///./var/mandor.db"
 
     @field_validator("url")
@@ -34,16 +34,16 @@ class StorageSettings(_Section):
         return value
 
 
-class DefaultsSettings(_Section):
+class DefaultsSettings(Section):
     workflow_engine: Text = "builtin"
     reasoning_effort: Text = "medium"
 
 
-class PluginsSettings(_Section):
+class PluginsSettings(Section):
     enabled: tuple[Text, ...] = ()
 
 
-class RunnerSettings(_Section):
+class RunnerSettings(Section):
     run_as: Text | None = None
 
 
@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     runner: RunnerSettings = RunnerSettings()
 
 
-class RepositoryEntry(_Section):
+class RepositoryEntry(Section):
     provider: Text
     external_ref: Text
     role: Text
@@ -73,17 +73,30 @@ class RepositoryEntry(_Section):
     working_directory: Text
 
 
-class AgentEntry(_Section):
+class AgentEntry(Section):
     role: Text
 
 
-class ProjectEntry(_Section):
+class ProjectEntry(Section):
     repositories: dict[Text, RepositoryEntry] = {}
     agents: dict[Text, AgentEntry] = {}
 
 
-class Declarations(_Section):
+class Declarations(Section):
     """Entries that grant access. They come from the file only, never from the environment."""
 
     version: Literal[1]
     projects: dict[Text, ProjectEntry] = {}
+
+
+def problems_of(error: ValidationError) -> list[dict[str, str]]:
+    """Describe each mistake by its key, never by the value, which may be a secret."""
+    return [
+        {
+            "path": ".".join(str(part) for part in problem["loc"]),
+            "message": "unknown key"
+            if problem["type"] == "extra_forbidden"
+            else problem["msg"].removeprefix("Value error, "),
+        }
+        for problem in error.errors(include_url=False, include_context=False, include_input=False)
+    ]

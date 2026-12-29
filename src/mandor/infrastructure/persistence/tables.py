@@ -1,6 +1,15 @@
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import DateTime, Dialect, ForeignKey, MetaData, TypeDecorator, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Dialect,
+    ForeignKey,
+    MetaData,
+    TypeDecorator,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -45,6 +54,7 @@ class AuditRecordRow(Base):
     command: Mapped[str]
     result: Mapped[str]
     correlation_id: Mapped[str] = mapped_column(index=True)
+    operation_id: Mapped[str | None] = mapped_column(index=True)
     agent: Mapped[str | None]
     runner: Mapped[str | None]
     project: Mapped[str | None]
@@ -61,6 +71,85 @@ class AuditRecordRow(Base):
     observed_digest: Mapped[str | None]
     change_plan: Mapped[str | None]
     error: Mapped[str | None]
+
+
+class AgentClientRow(Base):
+    __tablename__ = "agent_clients"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    default_project: Mapped[str | None] = mapped_column(ForeignKey("projects.name"))
+
+
+class AgentRegistrationRow(Base):
+    __tablename__ = "agent_registrations"
+
+    registration_id: Mapped[str] = mapped_column(primary_key=True)
+    agent: Mapped[str] = mapped_column(ForeignKey("agent_clients.name"))
+    registered_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    requester: Mapped[str]
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    default_project_granted: Mapped[bool]
+
+
+class OperationRow(Base):
+    __tablename__ = "operations"
+
+    operation_id: Mapped[str] = mapped_column(primary_key=True)
+    project: Mapped[str] = mapped_column(ForeignKey("projects.name"))
+    repository: Mapped[str]
+    agent: Mapped[str] = mapped_column(ForeignKey("agent_clients.name"))
+    workflow: Mapped[str]
+    requester: Mapped[str]
+    correlation_id: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    state: Mapped[str]
+    revision: Mapped[int]
+    failure_code: Mapped[str | None]
+    failure_message: Mapped[str | None]
+    failure_retryable: Mapped[bool | None]
+
+
+class OperationEventRow(Base):
+    __tablename__ = "operation_events"
+
+    operation_id: Mapped[str] = mapped_column(
+        ForeignKey("operations.operation_id"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    from_state: Mapped[str | None]
+    to_state: Mapped[str]
+    occurred_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class PromptSnapshotRow(Base):
+    __tablename__ = "prompt_snapshots"
+
+    operation_id: Mapped[str] = mapped_column(
+        ForeignKey("operations.operation_id"), primary_key=True
+    )
+    prompt: Mapped[str]
+    prompt_digest: Mapped[str]
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSON)
+    workflow_version: Mapped[int]
+    workflow_digest: Mapped[str]
+    template: Mapped[str]
+    template_version: Mapped[int]
+    template_digest: Mapped[str]
+    profile_version: Mapped[int]
+    profile_digest: Mapped[str]
+    command: Mapped[list[str]] = mapped_column(JSON)
+    env: Mapped[list[str]] = mapped_column(JSON)
+    timeout_minutes: Mapped[int]
+
+
+class IdempotencyKeyRow(Base):
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    request_digest: Mapped[str]
+    operation_id: Mapped[str] = mapped_column(ForeignKey("operations.operation_id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
 class ProjectRow(Base):

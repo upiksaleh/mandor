@@ -32,6 +32,9 @@ class Project:
     memberships: tuple[Membership, ...]
     active: bool = True
 
+    def role_of(self, agent: str) -> str | None:
+        return next((member.role for member in self.memberships if member.agent == agent), None)
+
     def deactivated(self) -> "Project":
         """Keep the project for history, but take away every role in it."""
         return replace(

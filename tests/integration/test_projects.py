@@ -159,10 +159,24 @@ def test_init_leaves_an_existing_file_alone(config_file: Path) -> None:
     assert config_file.read_text() == before
 
 
+def test_init_leaves_an_existing_definition_alone(tmp_path: Path) -> None:
+    prompt = tmp_path / ".mandor" / "prompts" / "implement.md"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("mine")
+    result = CliRunner().invoke(app, ["--config", str(tmp_path / "mandor.yaml"), "init"])
+    assert result.exit_code == 0
+    assert str(prompt) not in result.stdout
+    assert prompt.read_text() == "mine"
+
+
 def test_init_writes_a_working_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "mandor.yaml"
-    assert CliRunner().invoke(app, ["init"]).stdout == f"created {path}\n"
+    created = CliRunner().invoke(app, ["init"]).stdout.splitlines()
+    assert created[0] == f"created {path}"
+    assert set(created[1:]) == {
+        f"created {file}" for file in (tmp_path / ".mandor").rglob("*.*") if file.is_file()
+    }
     _run(path, "config", "validate")
     head, example = path.read_text().split("# projects:\n")
     path.write_text(f"{head}projects:\n{example.replace('# ', '')}")

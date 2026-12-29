@@ -12,13 +12,13 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    uv tool install --editable <path to the mandor clone>
    ```
 
-2. In the folder that will hold the configuration and the data, create `mandor.yaml`:
+2. In the folder that will hold the configuration and the data, create `mandor.yaml` and an example workflow in `.mandor/`:
 
    ```sh
    mandor init
    ```
 
-3. Fill in your project at the end of that file, then check it:
+3. Fill in your project at the end of `mandor.yaml`, then check everything:
 
    ```sh
    mandor config validate
@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0002
+   revision after: 0005
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.
@@ -42,6 +42,8 @@ mandor project show <project>
 ```
 
 `doctor` prints `ok`, `warn`, or `fail` for each check, says how to fix what is wrong, and exits with status 1 when something failed. It never changes anything.
+
+Next, [start an operation](operations.md).
 
 ## Configuration
 

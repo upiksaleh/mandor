@@ -4,11 +4,15 @@ from typing import Annotated
 import typer
 
 from mandor.composition.container import Container
+from mandor.interfaces.cli.agent import agent_app
+from mandor.interfaces.cli.audit import audit_app
 from mandor.interfaces.cli.config import config_app
 from mandor.interfaces.cli.context import container_of
 from mandor.interfaces.cli.db import db_app
 from mandor.interfaces.cli.errors import ErrorReportingGroup
+from mandor.interfaces.cli.operation import operation_app
 from mandor.interfaces.cli.project import project_app
+from mandor.interfaces.cli.workflow import workflow_app
 from mandor.version import VERSION
 
 app = typer.Typer(
@@ -18,9 +22,13 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
+app.add_typer(agent_app, name="agent")
+app.add_typer(audit_app, name="audit")
 app.add_typer(config_app, name="config")
 app.add_typer(db_app, name="db")
+app.add_typer(operation_app, name="operation")
 app.add_typer(project_app, name="project")
+app.add_typer(workflow_app, name="workflow")
 
 
 def _print_version(requested: bool) -> None:
@@ -47,8 +55,9 @@ def main(
 
 @app.command()
 def init(ctx: typer.Context) -> None:
-    """Write a starting configuration file. An existing file is never changed."""
-    typer.echo(f"created {container_of(ctx).write_skeleton()}")
+    """Write a starting configuration and an example workflow. Existing files never change."""
+    for path in container_of(ctx).write_skeleton():
+        typer.echo(f"created {path}")
 
 
 @app.command()

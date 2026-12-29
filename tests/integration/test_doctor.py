@@ -42,6 +42,7 @@ def test_complete_installation_is_healthy(installed: Path) -> None:
     assert exit_code == 0
     assert set(checks) == {
         "config",
+        "definitions",
         "database file",
         "database revision",
         "git",

@@ -12,5 +12,8 @@ def _group() -> None:
 
 @config_app.command()
 def validate(ctx: typer.Context) -> None:
-    """Check the configuration file without touching the database."""
-    typer.echo(f"{container_of(ctx).load_config().path}: valid")
+    """Check the configuration and the files in `.mandor/` without touching the database."""
+    container = container_of(ctx)
+    path = container.load_config().path
+    container.load_definitions()
+    typer.echo(f"{path}: valid")

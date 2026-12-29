@@ -16,6 +16,7 @@ class AuditRecord:
     command: str
     result: str
     correlation_id: str
+    operation_id: str | None = None
     agent: str | None = None
     runner: str | None = None
     project: str | None = None

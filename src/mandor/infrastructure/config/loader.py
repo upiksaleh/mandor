@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
 from pydantic_settings.exceptions import SettingsError
@@ -12,9 +11,8 @@ from sqlalchemy import make_url
 from mandor.domain.common.errors import ErrorCode, MandorError
 from mandor.domain.projects.model import Membership, ProjectDeclaration
 from mandor.domain.repositories.model import RepositorySpec
-from mandor.infrastructure.config.models import Declarations, ProjectEntry, Settings
-
-_DUPLICATE_KEY = "duplicate key"
+from mandor.infrastructure.config.models import Declarations, ProjectEntry, Settings, problems_of
+from mandor.infrastructure.config.yaml_mapping import parse_mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +21,10 @@ class LoadedConfig:
     settings: Settings
     database_path: Path
     projects: tuple[ProjectDeclaration, ...]
+
+    @property
+    def definitions_path(self) -> Path:
+        return self.path.parent / ".mandor"
 
 
 def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> LoadedConfig:
@@ -36,7 +38,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     try:
         settings = _settings(in_file, overrides or {})
     except ValidationError as error:
-        problems += _problems(error)
+        problems += problems_of(error)
     except SettingsError as error:
         # Its text names the setting and the source, not the value.
         problems.append({"path": "environment", "message": str(error)})
@@ -45,7 +47,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     try:
         declarations = Declarations.model_validate(content)
     except ValidationError as error:
-        problems += _problems(error)
+        problems += problems_of(error)
 
     if settings is None or declarations is None:
         lines = "".join(f"\n  {problem['path']}: {problem['message']}" for problem in problems)
@@ -64,20 +66,6 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     )
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """YAML keeps the last of two equal keys, which would silently drop a project or a role."""
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        seen: set[str] = set()
-        for key, _ in node.value:
-            if not isinstance(key, yaml.ScalarNode):
-                continue
-            if key.value in seen:
-                raise yaml.constructor.ConstructorError(None, None, _DUPLICATE_KEY, key.start_mark)
-            seen.add(key.value)
-        return super().construct_mapping(node, deep)
-
-
 def _read(path: Path) -> dict[Any, Any]:
     def invalid(reason: str) -> MandorError:
         return MandorError(
@@ -85,22 +73,14 @@ def _read(path: Path) -> dict[Any, Any]:
         )
 
     try:
-        content = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise invalid("configuration file not found; create one with `mandor init`") from None
     except OSError as error:
         raise invalid(f"cannot read the configuration file: {error.strerror}") from None
-    except (yaml.YAMLError, ValueError) as error:
-        # The parser quotes the offending text, which may be a secret, so only keep the position.
-        mark = getattr(error, "problem_mark", None)
-        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-        is_duplicate = getattr(error, "problem", None) == _DUPLICATE_KEY
-        raise invalid(f"{_DUPLICATE_KEY if is_duplicate else 'not valid YAML'}{where}") from None
-    if content is None:
-        return {}
-    if not isinstance(content, dict):
-        raise invalid("the top level must be a mapping")
-    return content
+    except UnicodeDecodeError:
+        raise invalid("not valid UTF-8") from None
+    return parse_mapping(text, invalid)
 
 
 def _settings(in_file: dict[str, Any], overrides: Mapping[str, Any]) -> Settings:
@@ -117,18 +97,6 @@ def _settings(in_file: dict[str, Any], overrides: Mapping[str, Any]) -> Settings
             return init_settings, env_settings, InitSettingsSource(settings_cls, in_file)
 
     return SettingsWithFile(**overrides)
-
-
-def _problems(error: ValidationError) -> list[dict[str, str]]:
-    return [
-        {
-            "path": ".".join(str(part) for part in problem["loc"]),
-            "message": "unknown key"
-            if problem["type"] == "extra_forbidden"
-            else problem["msg"].removeprefix("Value error, "),
-        }
-        for problem in error.errors(include_url=False, include_context=False, include_input=False)
-    ]
 
 
 def _project(name: str, entry: ProjectEntry, base: Path) -> ProjectDeclaration:

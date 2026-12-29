@@ -1,4 +1,3 @@
-import hashlib
 import json
 from dataclasses import asdict
 
@@ -7,6 +6,7 @@ from mandor.application.ports.clock import Clock
 from mandor.application.ports.ids import IdGenerator
 from mandor.application.ports.unit_of_work import UnitOfWorkFactory
 from mandor.domain.audit.model import AuditRecord
+from mandor.domain.common.digest import digest
 from mandor.domain.common.ids import IdPrefix
 from mandor.domain.projects.model import Project, reconcile
 
@@ -49,7 +49,7 @@ class BootstrapConfigHandler:
 
 def _digest(command: BootstrapConfig) -> str:
     projects = sorted((asdict(project) for project in command.projects), key=lambda p: p["name"])
-    return f"sha256:{hashlib.sha256(json.dumps(projects, sort_keys=True).encode()).hexdigest()}"
+    return digest(json.dumps(projects, sort_keys=True).encode())
 
 
 def _describe(project: Project, stored: dict[str, Project]) -> str:

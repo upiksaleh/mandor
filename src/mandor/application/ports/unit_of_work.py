@@ -3,6 +3,14 @@ from types import TracebackType
 from typing import Protocol, Self
 
 from mandor.domain.audit.model import AuditRecord
+from mandor.domain.identity.model import AgentClient, AgentRegistration
+from mandor.domain.operations.model import (
+    Operation,
+    OperationChange,
+    OperationEvent,
+    OperationState,
+)
+from mandor.domain.operations.snapshot import IdempotencyRecord, PromptSnapshot
 from mandor.domain.projects.model import Project
 
 
@@ -14,6 +22,59 @@ class AuditLog(Protocol):
     async def list(self) -> Sequence[AuditRecord]:
         """Return every record, oldest first."""
         ...
+
+    async def of_operation(self, operation_id: str) -> Sequence[AuditRecord]: ...
+
+
+class AgentRepository(Protocol):
+    async def list(self) -> Sequence[AgentClient]:
+        """Return every agent by name."""
+        ...
+
+    async def find(self, name: str) -> AgentClient | None: ...
+
+    async def save(self, agent: AgentClient) -> None: ...
+
+    def add_registration(self, registration: AgentRegistration) -> None: ...
+
+    async def registrations(self, agent: str) -> Sequence[AgentRegistration]:
+        """Return the append-only history, oldest first."""
+        ...
+
+
+class OperationRepository(Protocol):
+    async def find(self, operation_id: str) -> Operation | None: ...
+
+    async def latest(
+        self, limit: int, *, project: str | None = None, state: OperationState | None = None
+    ) -> Sequence[Operation]:
+        """Return the newest operations first."""
+        ...
+
+    async def save(self, change: OperationChange) -> None:
+        """Store the new state and its event.
+
+        Raises `STATE_TRANSITION_INVALID` when another process changed the state meanwhile.
+        """
+        ...
+
+    async def events(self, operation_id: str) -> Sequence[OperationEvent]:
+        """Return every state change, oldest first."""
+        ...
+
+
+class SnapshotRepository(Protocol):
+    """Write once: there is deliberately no way to change a snapshot."""
+
+    def add(self, snapshot: PromptSnapshot) -> None: ...
+
+    async def find(self, operation_id: str) -> PromptSnapshot | None: ...
+
+
+class IdempotencyKeys(Protocol):
+    def add(self, record: IdempotencyRecord) -> None: ...
+
+    async def find(self, key: str) -> IdempotencyRecord | None: ...
 
 
 class ProjectRepository(Protocol):
@@ -32,10 +93,22 @@ class UnitOfWork(Protocol):
     """One transaction. Leaving the block without `commit()` discards every change."""
 
     @property
+    def agents(self) -> AgentRepository: ...
+
+    @property
     def audit(self) -> AuditLog: ...
 
     @property
+    def idempotency(self) -> IdempotencyKeys: ...
+
+    @property
+    def operations(self) -> OperationRepository: ...
+
+    @property
     def projects(self) -> ProjectRepository: ...
+
+    @property
+    def snapshots(self) -> SnapshotRepository: ...
 
     async def __aenter__(self) -> Self: ...
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from mandor.application.queries.doctor import CheckResult, CheckStatus, DoctorReport
 from mandor.domain.common.errors import MandorError
 from mandor.infrastructure.config.loader import LoadedConfig
+from mandor.infrastructure.filesystem.definitions import load_definitions
 from mandor.infrastructure.persistence.database import FILE_MODE
 from mandor.infrastructure.persistence.schema import MIGRATE_HINT, require_current_schema
 
@@ -22,6 +23,7 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
         return DoctorReport(
             (
                 CheckResult("config", CheckStatus.FAIL, config.message),
+                CheckResult("definitions", CheckStatus.WARN, skipped),
                 CheckResult("database", CheckStatus.WARN, skipped),
                 git,
                 CheckResult("repositories", CheckStatus.WARN, skipped),
@@ -30,11 +32,21 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
+            _check_definitions(config),
             *_check_database(config.database_path),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
         )
     )
+
+
+def _check_definitions(config: LoadedConfig) -> CheckResult:
+    folder = config.definitions_path
+    try:
+        load_definitions(folder, config.settings.defaults.workflow_engine)
+    except MandorError as error:
+        return CheckResult("definitions", CheckStatus.FAIL, error.message)
+    return CheckResult("definitions", CheckStatus.OK, str(folder))
 
 
 def _check_database(path: Path) -> Iterator[CheckResult]:
