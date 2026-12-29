@@ -4,7 +4,8 @@
 
 ### Upgrade notes
 
-- Run `mandor db migrate` to add the tables for agents, operations, and their runs.
+- Run `mandor db migrate` to add the tables for agents, operations, their runs, and approvals.
+- An agent profile whose `env` names a `MANDOR_` variable is refused now. It was never passed on.
 
 ### Added
 
@@ -17,5 +18,8 @@
 - `mandor workflow run` and `mandor operation start` queue an operation with a snapshot of its prompt. `mandor operation list`, `mandor operation status`, and `mandor audit show` follow it.
 - `mandor worker run` runs queued operations one at a time, each in a git worktree of its own. `mandor operation status` shows the worktree, the uncommitted files, and the last output of the agent.
 - `mandor operation cancel` stops an operation, and `mandor operation resume` continues a failed one in the same worktree.
+- Workflows with several steps and agents run on Spec Kit 1.4.5 or newer. `mandor init` writes the example `feature`, in which a second agent reviews the work and the first corrects it. A failed step can be resumed without repeating the finished ones.
+- An operation can wait for your approval, before it starts or at a gate between two steps. `mandor approval list`, `approve`, and `reject` decide.
+- `mandor operation publish` commits the work of an operation and pushes it to `origin` as a branch of its own.
 - A repository in `mandor.yaml` can have a `setup` command that prepares each new worktree.
 - `mandor doctor` also checks that a worker runs, that the command of each agent is installed, and that every agent with a role is registered.

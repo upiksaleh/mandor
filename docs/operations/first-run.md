@@ -72,7 +72,7 @@ op_zt5gk5g35aey
   uncommitted files: 1
     ?? hello.txt
   log: /srv/mandor/var/logs/op_zt5gk5g35aey.log
-  next: the agent finished without an error; check its work in the worktree
+  next: the agent finished without an error; check its work, then run `mandor operation publish op_zt5gk5g35aey`
 
 last output:
   [mandor] agent: claude
@@ -84,6 +84,8 @@ last output:
 The worktree starts from the newest default branch of `origin`, or from the local one when the clone has no `origin`. Your clone keeps its branch and files. Worktrees are never deleted; remove one you no longer need with `git worktree remove`.
 
 `mandor operation list` shows the 20 newest operations, and `mandor audit show <operation>` everything that happened to one.
+
+To push the work to `origin` as the branch `mandor/<operation>`, run `mandor operation publish <operation> --message <commit message>`; see [Publish the result](multi-step-workflows.md#publish-the-result).
 
 ## Stop or continue
 
@@ -103,3 +105,5 @@ repositories:
 ```
 
 It runs once before the agent, in the worktree but outside the sandbox of the agent, and may take 10 minutes. When it fails, the agent does not start, and resuming the operation runs it again.
+
+Next, [let several agents work on a task](multi-step-workflows.md).

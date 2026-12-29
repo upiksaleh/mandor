@@ -2,7 +2,7 @@
 
 At the end of this guide mandor knows your project and `mandor doctor` reports no problem.
 
-You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository your agents will work on.
+You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository your agents will work on. Workflows with several steps also need [Spec Kit](multi-step-workflows.md).
 
 ## Steps
 
@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0007
+   revision after: 0009
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.

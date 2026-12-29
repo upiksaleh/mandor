@@ -7,6 +7,7 @@ from mandor.application.ports.ids import IdGenerator
 from mandor.application.ports.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.application.prompts.inputs import read_inputs
 from mandor.application.prompts.template import render
+from mandor.domain.approvals.model import request_approval
 from mandor.domain.audit.model import AuditRecord
 from mandor.domain.common.digest import digest
 from mandor.domain.common.errors import ErrorCode, MandorError
@@ -14,7 +15,7 @@ from mandor.domain.common.ids import IdPrefix
 from mandor.domain.operations.model import Operation, OperationState, request, transition
 from mandor.domain.operations.snapshot import IdempotencyRecord, InputValue, PromptSnapshot
 from mandor.domain.projects.resolution import Target, TargetRequest, resolve_target
-from mandor.domain.workflows.model import AgentProfile, Definitions, WorkflowRule
+from mandor.domain.workflows.model import AgentProfile, ApprovalMode, Definitions, WorkflowRule
 
 
 class StartOperationHandler:
@@ -31,7 +32,10 @@ class StartOperationHandler:
         self._ids = ids
 
     async def handle(self, command: StartOperation) -> Operation:
-        """Queue an operation with its snapshot. A refused request leaves only an audit record."""
+        """Store an operation with its snapshot, queued or waiting for approval.
+
+        A refused request leaves only an audit record.
+        """
         try:
             definitions = await self._definitions()
             async with self._unit_of_work() as uow:
@@ -92,10 +96,16 @@ class StartOperationHandler:
         )
         snapshot = _snapshot(change.operation, definitions, rule, profile, target, inputs)
         await uow.operations.save(change)
-        for state in (OperationState.AUTHORIZED, OperationState.PLANNED, OperationState.QUEUED):
+        waits = rule.approval is ApprovalMode.BEFORE_RUN
+        last = OperationState.AWAITING_APPROVAL if waits else OperationState.QUEUED
+        for state in (OperationState.AUTHORIZED, OperationState.PLANNED, last):
             change = transition(change.operation, state, now)
             await uow.operations.save(change)
         uow.snapshots.add(snapshot)
+        if waits:
+            uow.approvals.add(
+                request_approval(self._ids.new(IdPrefix.APPROVAL), change.operation, now)
+            )
         uow.idempotency.add(
             IdempotencyRecord(
                 key=command.idempotency_key,
@@ -190,6 +200,9 @@ def _snapshot(
         command=profile.command,
         env=profile.env,
         timeout_minutes=profile.timeout_minutes,
+        engine=rule.engine,
+        engine_workflow=rule.engine_workflow.name if rule.engine_workflow else None,
+        engine_definition=rule.engine_workflow.definition if rule.engine_workflow else None,
     )
 
 

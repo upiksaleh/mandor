@@ -26,8 +26,12 @@ async def run_process(
     grace_seconds: float,
     halt: asyncio.Event,
     on_start: Callable[[ProcessIdentity], Awaitable[None]] | None = None,
+    stop_signal: int = signal.SIGTERM,
 ) -> int:
-    """Return the exit code, or raise `TimeoutError` or `Halted`. The whole group is gone then."""
+    """Return the exit code, or raise `TimeoutError` or `Halted`. The whole group is gone then.
+
+    `stop_signal` is how the command is asked to end early, before it is killed.
+    """
     if halt.is_set():
         raise Halted
     process = await asyncio.create_subprocess_exec(
@@ -42,18 +46,20 @@ async def run_process(
     try:
         if on_start and (started := await started_at(process.pid)):
             await on_start(ProcessIdentity(process.pid, started))
-        return await _exit_code(process, timeout_seconds, halt)
+        code = await _exit_code(process, timeout_seconds, halt)
+        stop_signal = signal.SIGTERM
+        return code
     finally:
         # Also after a normal exit, because the agent may have left children behind.
-        await _stop_group(process.pid, grace_seconds)
+        await _stop_group(process.pid, stop_signal, grace_seconds)
         await process.wait()
 
 
-async def stop_leftover(process: ProcessIdentity, grace_seconds: float) -> None:
+async def stop_leftover(process: ProcessIdentity, stop_signal: int, grace_seconds: float) -> None:
     # shortcut: children of a leader that is gone are left alone, because nothing proves the
     # group is still ours; record a cgroup or the members when that turns out to matter.
     if await started_at(process.pid) == process.started:
-        await _stop_group(process.pid, grace_seconds)
+        await _stop_group(process.pid, stop_signal, grace_seconds)
 
 
 async def started_at(pid: int) -> str | None:
@@ -100,9 +106,9 @@ async def _exit_code(
         halted.cancel()
 
 
-async def _stop_group(group: int, grace_seconds: float) -> None:
+async def _stop_group(group: int, stop_signal: int, grace_seconds: float) -> None:
     loop = asyncio.get_running_loop()
-    for number, seconds in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, _KILL_WAIT_SECONDS)):
+    for number, seconds in ((stop_signal, grace_seconds), (signal.SIGKILL, _KILL_WAIT_SECONDS)):
         deadline = loop.time() + seconds
         alive = _signal_group(group, number)
         while alive and loop.time() < deadline:

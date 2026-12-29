@@ -33,7 +33,7 @@ storage:
 
 
 DEFINITIONS = {
-    "workflow-rules/implement.yaml": """\
+    ".mandor/workflow-rules/implement.yaml": """\
 version: 1
 engine: builtin
 prompt: implement
@@ -41,7 +41,43 @@ prompt: implement
 role: developer
 approval: none
 """,
-    "prompts/implement.md": """\
+    ".mandor/workflow-rules/feature.yaml": """\
+version: 1
+engine: speckit
+# The steps are in .specify/workflows/feature/workflow.yml. They get the prompt as mandor_prompt.
+workflow: feature
+prompt: implement
+# The profile of the agent with this role gives the instructions, environment, and time limit.
+role: developer
+approval: none
+""",
+    ".specify/workflows/feature/workflow.yml": """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: implement
+    type: prompt
+    integration: claude
+    timeout: 3600
+    prompt: "{{ inputs.mandor_prompt }}"
+  - id: review
+    type: prompt
+    integration: codex
+    timeout: 1800
+    capture: true
+    prompt: >-
+      Review the changes on this branch, including uncommitted ones.
+      Report only real bugs, each with its file and line.
+  - id: fix
+    type: prompt
+    integration: claude
+    timeout: 3600
+    prompt: "Fix these review findings. If there are none, change nothing.\\n\\n\
+{{ steps.review.output.stdout }}"
+""",
+    ".mandor/prompts/implement.md": """\
 ---
 version: 1
 input:
@@ -52,7 +88,7 @@ Work on this task in the {{ repository.name }} repository of {{ project.name }}:
 {{ input.task }}
 """,
     # Without a sandbox `claude -p` refuses shell commands that need a permission, tests included.
-    "agent-profiles/claude.yaml": """\
+    ".mandor/agent-profiles/claude.yaml": """\
 # The file name is the name of the agent.
 version: 1
 command:
@@ -64,17 +100,22 @@ command:
   - >-
     {"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
     "allowUnsandboxedCommands": false, "failIfUnavailable": true}}
-# Names of additional environment variables to pass on. Never write a secret here.
-env: []
+# Additional environment variables: NAME to pass one on, or NAME=value. Never write a secret here.
+env:
+  # Spec Kit builds its own command and adds these options, so its steps get the sandbox too.
+  - >-
+    SPECKIT_INTEGRATION_CLAUDE_EXTRA_ARGS=--permission-mode acceptEdits
+    --settings '{"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false, "failIfUnavailable": true}}'
 timeout_minutes: 60
 instructions: |
   Work only in the current folder. Do not push.
 """,
-    "agent-profiles/codex.yaml": """\
+    ".mandor/agent-profiles/codex.yaml": """\
 # The file name is the name of the agent.
 version: 1
 command: [codex, exec, --sandbox, workspace-write]
-# Names of additional environment variables to pass on. Never write a secret here.
+# Additional environment variables: NAME to pass one on, or NAME=value. Never write a secret here.
 env: []
 timeout_minutes: 60
 instructions: |
@@ -88,11 +129,8 @@ def write_skeleton(path: Path) -> list[Path]:
     path = path.absolute()
     if not _create(path, SKELETON):
         raise MandorError(ErrorCode.CONFIG_INVALID, f"{path} already exists and was left unchanged")
-    folder = path.parent / ".mandor"
-    return [
-        path,
-        *(folder / name for name, text in DEFINITIONS.items() if _create(folder / name, text)),
-    ]
+    files = {path.parent / name: text for name, text in DEFINITIONS.items()}
+    return [path, *(file for file, text in files.items() if _create(file, text))]
 
 
 def _create(path: Path, text: str) -> bool:

@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from mandor.interfaces.cli.app import app
 
 WORKFLOW = "workflow-rules/implement.yaml"
+FEATURE = "workflow-rules/feature.yaml"
 PROMPT = "prompts/implement.md"
 PROFILE = "agent-profiles/claude.yaml"
 
@@ -34,10 +35,19 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
     result = _invoke(initialized, "config", "validate")
     assert (result.exit_code, result.stderr) == (0, "")
     listed = _invoke(initialized, "workflow", "list").stdout
-    assert listed == "implement: prompt implement, role developer\n"
+    assert listed == (
+        "feature: prompt implement, role developer\nimplement: prompt implement, role developer\n"
+    )
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
     assert "  engine: builtin\n" in shown
     assert shown.endswith("  input task: string, required\n")
+    shown = _invoke(initialized, "workflow", "inspect", "feature").stdout
+    assert shown.splitlines()[-4:] == [
+        "  workflow: feature",
+        "  step implement: prompt, claude",
+        "  step review: prompt, codex",
+        "  step fix: prompt, claude",
+    ]
 
 
 def test_missing_folder_means_no_workflows(config_file: Path) -> None:
@@ -56,10 +66,14 @@ def test_missing_folder_means_no_workflows(config_file: Path) -> None:
         (WORKFLOW, "prompt: implement", "prompt: absent", "WORKFLOW_INVALID", "prompts/absent.md"),
         (WORKFLOW, "role: developer", "rule: developer", "WORKFLOW_INVALID", "rule: unknown key"),
         (WORKFLOW, "version: 1", "version: 2", "WORKFLOW_INVALID", "version"),
-        (WORKFLOW, "approval: none", "approval: before_run", "WORKFLOW_INVALID",
-         "approval: before_run is not supported yet"),
-        (WORKFLOW, "engine: builtin", "engine: speckit\nworkflow: feature", "WORKFLOW_INVALID",
-         "engine: speckit is not supported yet"),
+        (WORKFLOW, "approval: none", "approval: later", "WORKFLOW_INVALID", "approval"),
+        (WORKFLOW, "engine: builtin", "engine: other", "WORKFLOW_INVALID",
+         "engine: other is not supported"),
+        (WORKFLOW, "engine: builtin", "workflow: feature", "WORKFLOW_INVALID",
+         "workflow: not used by engine builtin"),
+        (FEATURE, "workflow: feature", "workflow: ../feature", "WORKFLOW_INVALID", "workflow: "),
+        (PROFILE, "env:", "env:\n  - MANDOR_X=1", "CONFIG_INVALID", "env.0"),
+        (PROFILE, "env:", "env:\n  - mandor_token", "CONFIG_INVALID", "env.0"),
         (WORKFLOW, "approval: none", "approval: none\ntrigger: {event: github.issues.labeled}",
          "WORKFLOW_INVALID", "trigger: not supported yet"),
         ("agent-profiles/codex.yaml", "[codex, exec, --sandbox, workspace-write]", "codex exec",
@@ -81,7 +95,7 @@ def test_mistake_is_reported_with_its_file(
 
 
 def test_misplaced_secret_is_never_shown(initialized: Path) -> None:
-    _edit(initialized, PROFILE, "env: []", "env: ['TO KEN=ghp_secret']")
+    _edit(initialized, PROFILE, "env:", "env:\n  - TO KEN=ghp_secret")
     result = _invoke(initialized, "config", "validate")
     assert result.stderr.startswith("CONFIG_INVALID: ")
     assert "ghp_secret" not in result.stderr
@@ -106,4 +120,66 @@ def test_default_engine_applies_to_a_workflow_without_one(initialized: Path) -> 
     _edit(initialized, WORKFLOW, "engine: builtin\n", "")
     assert _invoke(initialized, "config", "validate").exit_code == 0
     initialized.write_text(initialized.read_text() + "\ndefaults: {workflow_engine: speckit}\n")
-    assert "speckit is not supported yet" in _invoke(initialized, "config", "validate").stderr
+    assert "needs the ID of a workflow" in _invoke(initialized, "config", "validate").stderr
+
+
+GATE = "{id: check, type: gate, message: 'Go on?', verdict_input: verdict}"
+OTHER = "{id: other, type: gate, message: 'Sure?', verdict_input: verdict}"
+INPUTS = "mandor_prompt: {type: string}, verdict: {type: string}"
+
+
+def _speckit(config_file: Path, inputs: str, steps: str) -> Path:
+    path = config_file.parent / ".specify" / "workflows" / "feature" / "workflow.yml"
+    path.write_text(f"inputs: {{{inputs}}}\nsteps: [{steps}]\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("inputs", "steps", "reason"),
+    [
+        ("task: {type: string}", "", "inputs: mandor_prompt must be declared"),
+        ("mandor_prompt: {type: number}", "", "inputs: mandor_prompt must be declared"),
+        (INPUTS, "{id: check, type: gate}", "step check: needs a verdict_input"),
+        (INPUTS, "{id: a, type: if, then: [{id: b, type: gate}]}", "step b: needs a verdict_input"),
+        (INPUTS, "{id: a, type: if, else: [{id: b, type: gate}]}", "step b: needs a verdict_input"),
+        (INPUTS, "{id: a, type: switch, cases: {x: [{id: b, type: gate}]}}", "step b: needs"),
+        (INPUTS, "{id: a, type: switch, default: [{id: b, type: gate}]}", "step b: needs"),
+        (INPUTS, "{id: a, type: fan-out, step: {id: b, type: gate}}", "step b: needs"),
+        ("mandor_prompt: {type: string}", GATE, "step check: input verdict must be declared"),
+        (INPUTS, GATE.replace("verdict}", "mandor_prompt}"), "step check: needs a verdict_input"),
+        (INPUTS, GATE.replace("}", ", options: [ok, reject]}"), "options must include approve"),
+        # Each of these would let a run pass a gate nobody approved.
+        (INPUTS.replace("verdict: {type: string}", "verdict: {type: string, default: approve}"),
+         GATE, "without a default"),
+        (INPUTS, f"{GATE}, {OTHER}", "step other: another gate already uses verdict_input verdict"),
+        (INPUTS, f"{{id: a, type: while, steps: [{GATE}]}}", "only be asked the first time"),
+        (INPUTS, "{id: a, type: workflow, workflow: other}", "another workflow is not supported"),
+    ],
+)  # fmt: skip
+def test_run_that_mandor_could_not_control_is_refused(
+    initialized: Path, inputs: str, steps: str, reason: str
+) -> None:
+    path = _speckit(initialized, inputs, steps)
+    result = _invoke(initialized, "config", "validate")
+    assert result.stderr.startswith(f"WORKFLOW_INVALID: {path}: ")
+    assert reason in result.stderr
+
+
+def test_missing_speckit_workflow_is_named(initialized: Path) -> None:
+    _edit(initialized, FEATURE, "workflow: feature", "workflow: absent")
+    result = _invoke(initialized, "config", "validate")
+    assert result.stderr.startswith("WORKFLOW_INVALID: ")
+    assert "absent/workflow.yml: cannot read the file" in result.stderr
+
+
+def test_gate_and_branches_are_shown(initialized: Path) -> None:
+    _speckit(initialized, INPUTS, f"{{id: a, type: if, then: [{GATE}]}}")
+    shown = _invoke(initialized, "workflow", "inspect", "feature").stdout
+    assert shown.endswith("  step a: if\n    step check: gate, waits for approval\n")
+
+
+def test_prompt_step_without_a_timeout_is_a_warning(initialized: Path) -> None:
+    _speckit(initialized, INPUTS, "{id: a, type: prompt, integration: claude}")
+    result = _invoke(initialized, "config", "validate")
+    assert result.exit_code == 0
+    assert "step a: has no timeout, so Spec Kit stops it after 300 seconds" in result.stdout

@@ -1,8 +1,10 @@
 from mandor.application.commands.control_operation import CancelOperation, ResumeOperation
 from mandor.application.ports.clock import Clock
 from mandor.application.ports.ids import IdGenerator
-from mandor.application.ports.unit_of_work import UnitOfWorkFactory
+from mandor.application.ports.unit_of_work import UnitOfWork, UnitOfWorkFactory
+from mandor.domain.approvals.model import ApprovalState, request_approval, settle
 from mandor.domain.audit.model import AuditRecord
+from mandor.domain.common.errors import ErrorCode, MandorError
 from mandor.domain.common.ids import IdPrefix
 from mandor.domain.operations.model import (
     Operation,
@@ -21,40 +23,79 @@ class ControlOperationHandler:
 
     async def cancel(self, command: CancelOperation) -> Operation:
         """Cancel at once. A worker that runs the operation notices later and stops the agent."""
-        return await self._change(command, "cancel_operation", OperationState.CANCELLED)
+        async with self._unit_of_work() as uow:
+            operation = await _find(uow, command.operation_id)
+            approval = await uow.approvals.latest(operation.operation_id)
+            if operation.state is OperationState.AWAITING_APPROVAL and approval:
+                await uow.approvals.save(
+                    settle(approval, ApprovalState.CANCELLED, self._clock.now())
+                )
+            return await self._change(
+                uow, operation, OperationState.CANCELLED, command, "cancel_operation"
+            )
 
     async def resume(self, command: ResumeOperation) -> Operation:
-        return await self._change(command, "resume_operation", OperationState.QUEUED)
-
-    async def _change(
-        self, command: CancelOperation | ResumeOperation, name: str, to: OperationState
-    ) -> Operation:
+        """Queue a failed operation again, or ask again when its approval expired."""
         async with self._unit_of_work() as uow:
-            operation = await uow.operations.find(command.operation_id)
-            if operation is None:
-                raise operation_not_found(command.operation_id)
+            operation = await _find(uow, command.operation_id)
+            approval = await uow.approvals.latest(operation.operation_id)
+            if operation.state is OperationState.AWAITING_APPROVAL and approval:
+                raise MandorError(
+                    ErrorCode.APPROVAL_REQUIRED,
+                    f"operation {operation.operation_id} waits for a decision on approval "
+                    f"{approval.approval_id}",
+                    details={"approval": approval.approval_id},
+                )
+            to = OperationState.QUEUED
             # Other states may become queued as well, but not by resuming.
-            if to is OperationState.QUEUED and (
+            if (
                 operation.state is not OperationState.FAILED
                 or await uow.snapshots.find(operation.operation_id) is None
             ):
                 raise transition_invalid(operation.operation_id, operation.state, to)
-            now = self._clock.now()
-            change = transition(operation, to, now)
-            await uow.operations.save(change)
-            uow.audit.add(
-                AuditRecord(
-                    audit_id=self._ids.new(IdPrefix.AUDIT),
-                    occurred_at=now,
-                    requester=command.requester,
-                    command=name,
-                    result="succeeded",
-                    correlation_id=command.correlation_id,
-                    operation_id=operation.operation_id,
-                    agent=operation.agent,
-                    project=operation.project,
-                    repository=operation.repository,
+            if approval and approval.state is ApprovalState.EXPIRED:
+                to = OperationState.AWAITING_APPROVAL
+                uow.approvals.add(
+                    request_approval(
+                        self._ids.new(IdPrefix.APPROVAL),
+                        operation,
+                        self._clock.now(),
+                        approval.gate,
+                    )
                 )
+            return await self._change(uow, operation, to, command, "resume_operation")
+
+    async def _change(
+        self,
+        uow: UnitOfWork,
+        operation: Operation,
+        to: OperationState,
+        command: CancelOperation | ResumeOperation,
+        name: str,
+    ) -> Operation:
+        now = self._clock.now()
+        change = transition(operation, to, now)
+        await uow.operations.save(change)
+        uow.audit.add(
+            AuditRecord(
+                audit_id=self._ids.new(IdPrefix.AUDIT),
+                occurred_at=now,
+                requester=command.requester,
+                command=name,
+                result="succeeded",
+                correlation_id=command.correlation_id,
+                operation_id=operation.operation_id,
+                agent=operation.agent,
+                project=operation.project,
+                repository=operation.repository,
             )
-            await uow.commit()
+        )
+        await uow.commit()
         return change.operation
+
+
+async def _find(uow: UnitOfWork, operation_id: str) -> Operation:
+    operation = await uow.operations.find(operation_id)
+    if operation is None:
+        raise operation_not_found(operation_id)
+    return operation

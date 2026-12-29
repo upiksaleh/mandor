@@ -1,7 +1,9 @@
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from types import TracebackType
 from typing import Protocol, Self
 
+from mandor.domain.approvals.model import Approval
 from mandor.domain.audit.model import AuditRecord
 from mandor.domain.identity.model import AgentClient, AgentRegistration
 from mandor.domain.operations.model import (
@@ -66,6 +68,24 @@ class OperationRepository(Protocol):
         ...
 
 
+class ApprovalRepository(Protocol):
+    def add(self, approval: Approval) -> None: ...
+
+    async def find(self, approval_id: str) -> Approval | None: ...
+
+    async def latest(self, operation_id: str) -> Approval | None:
+        """Return the one asked for last. Only that one can be pending."""
+        ...
+
+    async def pending(self, expired_at: datetime | None = None) -> Sequence[Approval]:
+        """Return the oldest first, or only those that are too old at `expired_at`."""
+        ...
+
+    async def save(self, approval: Approval) -> None:
+        """Store a decision. Raises `STATE_TRANSITION_INVALID` when there already is one."""
+        ...
+
+
 class RunRepository(Protocol):
     async def find(self, operation_id: str) -> OperationRun | None: ...
 
@@ -107,6 +127,9 @@ class UnitOfWork(Protocol):
 
     @property
     def agents(self) -> AgentRepository: ...
+
+    @property
+    def approvals(self) -> ApprovalRepository: ...
 
     @property
     def audit(self) -> AuditLog: ...

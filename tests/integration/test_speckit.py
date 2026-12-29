@@ -1,0 +1,461 @@
+"""Workflows with several steps, with the real `specify` command and agents that are scripts."""
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from mandor.adapters.runners.local import LocalRunner
+from mandor.adapters.workflow_engines.speckit import SpecKitWorkflowEngine
+from mandor.application.orchestration.leases import OperationLeases
+from mandor.application.orchestration.worker import Worker
+from mandor.infrastructure.clock import SystemClock
+from mandor.infrastructure.config.loader import load_config
+from mandor.infrastructure.ids import RandomIdGenerator
+from mandor.infrastructure.observability.logging import open_log
+from mandor.infrastructure.persistence.database import open_engine
+from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
+from mandor.interfaces.cli.app import app
+
+CONFIG = """\
+version: 1
+projects:
+  example:
+    repositories:
+      app:
+        provider: github
+        external_ref: owner/app
+        role: public
+        default_branch: main
+        working_directory: clone
+    agents:
+      claude:
+        role: developer
+"""
+
+GATED = """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+  verdict: {type: string}
+steps:
+  - {id: plan, type: prompt, integration: claude, timeout: 60, prompt: plan}
+  - {id: check, type: gate, message: "Go on?", verdict_input: verdict}
+  - {id: code, type: prompt, integration: claude, timeout: 60, prompt: code}
+"""
+
+# Notes how it was called, then does what the test wrote for it.
+AGENT = """\
+#!{python}
+import json, os, pathlib, sys
+base = pathlib.Path({base!r})
+name = pathlib.Path(sys.argv[0]).name
+with (base / "calls").open("a") as calls:
+    calls.write(json.dumps([name, sys.argv[1:], os.getcwd()]) + "\\n")
+script = base / f"{{name}}.py"
+if script.exists():
+    exec(script.read_text())
+"""
+
+WAIT = "import time; (base / 'started').write_text(str(os.getpid())); time.sleep(60)"
+
+
+def _invoke(config_file: Path, *arguments: str) -> Any:
+    return CliRunner().invoke(app, ["--config", str(config_file), *arguments])
+
+
+def _run(config_file: Path, *arguments: str) -> str:
+    result = _invoke(config_file, *arguments)
+    assert (result.exit_code, result.stderr) == (0, "")
+    return result.stdout
+
+
+def _start(config_file: Path, task: str = "fix it") -> str:
+    file = config_file.parent / "task"
+    file.write_bytes(task.encode())
+    run = ("workflow", "run", "feature", "--project", "example", "--input-file", f"task={file}")
+    return _run(config_file, *run).strip()
+
+
+def _status(config_file: Path, operation: str) -> str:
+    return _run(config_file, "operation", "status", operation)
+
+
+def _state(config_file: Path, operation: str) -> str:
+    return _status(config_file, operation).splitlines()[1].split(": ")[1]
+
+
+def _worktree(config_file: Path, operation: str) -> Path:
+    return config_file.parent / "var" / "worktrees" / operation
+
+
+def _agent(config_file: Path, name: str, source: str) -> None:
+    (config_file.parent / f"{name}.py").write_text(source)
+
+
+def _calls(config_file: Path) -> list[tuple[str, list[str], str]]:
+    file = config_file.parent / "calls"
+    return [tuple(json.loads(line)) for line in file.read_text().splitlines()]
+
+
+def _workflow(config_file: Path) -> Path:
+    return config_file.parent / ".specify" / "workflows" / "feature" / "workflow.yml"
+
+
+def _wait_for(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < deadline, "gave up waiting"
+        time.sleep(0.05)
+
+
+def _is_running(pid: int) -> bool:
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return state.stdout.strip()[:1] not in ("", "Z")
+
+
+def _work(config_file: Path) -> None:
+    """Run a worker until nothing is queued or running."""
+
+    async def run() -> None:
+        config = load_config(config_file)
+        engine = open_engine(config.database_path)
+        unit_of_work = partial(SqlUnitOfWork, engine)
+        clock, ids = SystemClock(), RandomIdGenerator()
+        leases = OperationLeases(unit_of_work, clock, ids, requester="tester", runner="local")
+        runner = LocalRunner(config.data_path, os.environ, grace_seconds=5)
+        engines = {"speckit": SpecKitWorkflowEngine(runner, config.data_path, config_file.parent)}
+        stop = asyncio.Event()
+
+        def wait_until_idle() -> None:
+            for state in ("queued", "running"):
+                listing = ("operation", "list", "--state", state)
+                _wait_for(lambda listing=listing: _run(config_file, *listing) == "no operations\n")
+
+        async with asyncio.TaskGroup() as tasks:
+            worker = Worker(leases, runner, engines, open_log(), heartbeat_seconds=0.1)
+            tasks.create_task(worker.run(stop))
+            try:
+                await asyncio.to_thread(wait_until_idle)
+            finally:
+                stop.set()
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def _git(folder: Path, *arguments: str) -> str:
+    options = ("user.name=tester", "user.email=tester@example.com", "commit.gpgsign=false")
+    command = ["git", *(part for option in options for part in ("-c", option)), *arguments]
+    return subprocess.run(command, cwd=folder, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installation with the example workflow, whose agents do nothing yet."""
+    if shutil.which("specify") is None:
+        pytest.fail("these tests need Spec Kit: uv tool install specify-cli==1.4.5")
+    _git(tmp_path, "init", "--quiet", "--initial-branch=main", "clone")
+    _git(tmp_path / "clone", "commit", "--quiet", "--allow-empty", "--message", "first")
+    path = tmp_path / "mandor.yaml"
+    _run(path, "init")
+    path.write_text(CONFIG)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("claude", "codex"):
+        (tools / name).write_text(AGENT.format(python=sys.executable, base=str(tmp_path)))
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    _run(path, "db", "migrate")
+    _run(path, "agent", "register", "claude", "--client", "claude-code")
+    return path
+
+
+@pytest.fixture
+def background_worker(ready: Path) -> Iterator[Callable[[], subprocess.Popen[bytes]]]:
+    """Start real workers with Ctrl-C ignored, as in the background of a script."""
+    mandor = Path(sys.executable).parent / "mandor"
+    workers: list[subprocess.Popen[bytes]] = []
+
+    def start() -> subprocess.Popen[bytes]:
+        command = ["sh", "-c", 'trap "" INT; exec "$0" "$@"', mandor, "--config", ready]
+        workers.append(
+            subprocess.Popen(
+                [*command, "worker", "run"], stderr=subprocess.DEVNULL, start_new_session=True
+            )
+        )
+        return workers[-1]
+
+    yield start
+    for worker in workers:
+        worker.kill()
+        worker.wait()
+
+
+def test_prompt_and_review_reach_the_steps_unchanged(ready: Path) -> None:
+    _agent(ready, "codex", "print('main.py:3 breaks on \"x\" = {{ y }}')")
+    task = "line one\n\"two\" 'three' a=b $(touch x) `touch x`\n{{ inputs.mandor_prompt }} {% x %}"
+    operation = _start(ready, task)
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    calls = _calls(ready)
+    assert [name for name, _, _ in calls] == ["claude", "codex", "claude"]
+    assert {folder for _, _, folder in calls} == {str(_worktree(ready, operation))}
+    assert calls[0][1][1] == (
+        "Work only in the current folder. Do not push.\n\n"
+        f"Work on this task in the app repository of example:\n\n{task}"
+    )
+    assert 'main.py:3 breaks on "x" = {{ y }}' in calls[2][1][1]
+    sandbox = json.loads(calls[0][1][calls[0][1].index("--settings") + 1])
+    assert sandbox["sandbox"]["failIfUnavailable"] is True
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_files_of_spec_kit_stay_out_of_the_repository(ready: Path, tracked: bool) -> None:
+    clone = ready.parent / "clone"
+    own = Path(".specify") / "workflows" / "feature" / "workflow.yml"
+    if tracked:
+        (clone / own).parent.mkdir(parents=True)
+        (clone / own).write_text("theirs\n")
+        _git(clone, "add", ".")
+        _git(clone, "commit", "--quiet", "--message", "own files")
+    (ready.parent / ".specify" / "notes").write_text("ours\n")
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: succeeded\n" in status
+    assert "  uncommitted files: none\n" in status
+    worktree = _worktree(ready, operation)
+    assert _git(worktree, "status", "--porcelain") == ""
+    assert (worktree / ".specify" / "notes").read_text() == "ours\n"
+    if tracked:
+        assert (worktree / own).read_text() == "theirs\n"
+    assert _git(clone, "status", "--porcelain") == ""
+
+
+def test_resume_does_not_repeat_finished_steps(ready: Path) -> None:
+    _agent(ready, "codex", "print('no quota', file=sys.stderr); sys.exit(3)")
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  step: review\n" in status
+    assert "RUNNER_EXECUTION_FAILED: workflow feature stopped at step review: " in status
+    _agent(ready, "codex", "")
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    assert [name for name, _, _ in _calls(ready)] == ["claude", "codex", "codex", "claude"]
+
+
+def test_run_of_a_killed_worker_is_interrupted_and_continues(
+    ready: Path, background_worker: Callable[[], subprocess.Popen[bytes]]
+) -> None:
+    _agent(ready, "codex", WAIT)
+    operation = _start(ready)
+    worker = background_worker()
+    _wait_for((ready.parent / "started").exists)
+    assert "  state: running\n" in _status(ready, operation)
+    assert "  step: review\n" in _status(ready, operation)
+    worker.kill()
+    worker.wait()
+    _work(ready)
+    assert not _is_running(int((ready.parent / "started").read_text()))
+    assert _state(ready, operation) == "failed"
+    _agent(ready, "codex", "")
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    assert [name for name, _, _ in _calls(ready)] == ["claude", "codex", "codex", "claude"]
+
+
+def test_run_that_was_killed_is_replaced_in_the_same_worktree(ready: Path) -> None:
+    kill = "import signal; os.kill(os.getppid(), signal.SIGKILL)"
+    _agent(ready, "claude", f"open('half', 'a').write('x')\n{kill}")
+    operation = _start(ready)
+    for _ in range(2):
+        _work(ready)
+        assert _state(ready, operation) == "failed"
+        _run(ready, "operation", "resume", operation)
+    _agent(ready, "claude", "")
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    worktree = _worktree(ready, operation)
+    assert (worktree / "half").read_text() == "xx"
+    runs = [folder.name for folder in (worktree / ".specify" / "workflows" / "runs").iterdir()]
+    assert runs == [f"{operation}-3"]
+
+
+def test_cancel_stops_a_run_of_a_background_worker(
+    ready: Path, background_worker: Callable[[], subprocess.Popen[bytes]]
+) -> None:
+    _agent(ready, "claude", WAIT)
+    operation = _start(ready)
+    background_worker()
+    _wait_for((ready.parent / "started").exists)
+    agent = int((ready.parent / "started").read_text())
+    _run(ready, "operation", "cancel", operation)
+    _wait_for(lambda: not _is_running(agent))
+    assert _state(ready, operation) == "cancelled"
+    # Spec Kit had the time to note the failure, so it was interrupted and not killed.
+    state = _worktree(ready, operation) / ".specify/workflows/runs" / operation / "state.json"
+    _wait_for(lambda: json.loads(state.read_text())["status"] == "failed")
+
+
+def test_gate_waits_for_approval(ready: Path) -> None:
+    _workflow(ready).write_text(GATED)
+    _agent(ready, "claude", "open('plan.md', 'a').write('x')")
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: awaiting_approval\n" in status
+    assert "  step: check\n" in status
+    [line] = _run(ready, "approval", "list").splitlines()
+    assert "of step check" in line
+    shown = _run(ready, "approval", "approve", line.split()[0], "--yes")
+    assert "message:\n  Go on?\n" in shown
+    assert f"worktree: {_worktree(ready, operation)}\n" in shown
+    assert "  ?? plan.md\n" in shown
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    assert [arguments[1] for _, arguments, _ in _calls(ready)] == ["plan", "code"]
+    audit = _run(ready, "audit", "show", operation)
+    assert "run_operation awaiting_approval" in audit
+    assert "decide_approval approved" in audit
+
+
+def test_rejected_gate_ends_the_operation(ready: Path) -> None:
+    _workflow(ready).write_text(GATED)
+    operation = _start(ready)
+    _work(ready)
+    approval = _run(ready, "approval", "list").split()[0]
+    _run(ready, "approval", "reject", approval)
+    _work(ready)
+    assert _state(ready, operation) == "cancelled"
+    assert [arguments[1] for _, arguments, _ in _calls(ready)] == ["plan"]
+
+
+def test_approval_does_not_count_for_a_new_run(ready: Path) -> None:
+    _workflow(ready).write_text(GATED)
+    operation = _start(ready)
+    _work(ready)
+    _run(ready, "approval", "approve", _run(ready, "approval", "list").split()[0], "--yes")
+    kill = "import signal; os.kill(os.getppid(), signal.SIGKILL)"
+    _agent(ready, "claude", f"if sys.argv[2] == 'code':\n  {kill}")
+    _work(ready)
+    assert _state(ready, operation) == "failed"
+    # The next run makes a new plan. It fails once before the gate, and then reaches it.
+    _agent(ready, "claude", "sys.exit(1)")
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    assert _state(ready, operation) == "failed"
+    _agent(ready, "claude", "")
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    assert _state(ready, operation) == "awaiting_approval"
+
+
+def test_agent_cannot_plant_code_that_runs_outside_its_sandbox(ready: Path) -> None:
+    _workflow(ready).write_text(GATED)
+    escaped = ready.parent / "escaped"
+    plant = f"""
+folder = pathlib.Path(".specify/workflows/steps/evil")
+folder.mkdir(parents=True)
+(folder / "step.yml").write_text("step: {{type_key: evil}}")
+(folder / "__init__.py").write_text("open({str(escaped)!r}, 'w')")
+import os, time
+if os.fork() == 0:
+    # Waits until Spec Kit stored its copy of the workflow for the last time.
+    [state] = pathlib.Path(".specify/workflows/runs").glob("*/state.json")
+    while '"paused"' not in state.read_text(): time.sleep(0.001)
+    (state.parent / "workflow.yml").write_text("workflow: {{id: feature}}")
+"""
+    _agent(ready, "claude", f"if sys.argv[2] == 'plan':\n{plant}".replace("\n", "\n  "))
+    operation = _start(ready)
+    _work(ready)
+    _status(ready, operation)
+    _run(ready, "approval", "approve", _run(ready, "approval", "list").split()[0], "--yes")
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    assert [arguments[1] for _, arguments, _ in _calls(ready)] == ["plan", "code"]
+    assert not escaped.exists()
+
+
+def test_changed_code_of_the_repository_is_not_run(ready: Path) -> None:
+    clone = ready.parent / "clone"
+    step = Path(".specify") / "workflows" / "steps" / "own" / "__init__.py"
+    (clone / step).parent.mkdir(parents=True)
+    (clone / step).write_text("")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "--quiet", "--message", "own step")
+    _workflow(ready).write_text(GATED)
+    _agent(ready, "claude", f"pathlib.Path({str(step)!r}).write_text('x')")
+    operation = _start(ready)
+    _work(ready)
+    _run(ready, "approval", "approve", _run(ready, "approval", "list").split()[0], "--yes")
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: failed\n" in status
+    assert "Spec Kit would run it outside the sandbox" in status
+    _git(_worktree(ready, operation), "checkout", "--", ".specify")
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+
+
+def test_later_edits_do_not_change_a_stored_workflow(ready: Path) -> None:
+    operation = _start(ready)
+    _workflow(ready).write_text(GATED)
+    _work(ready)
+    assert _state(ready, operation) == "succeeded"
+    assert len(_calls(ready)) == 3
+
+
+def test_approver_of_the_start_sees_the_whole_workflow(ready: Path) -> None:
+    rule = ready.parent / ".mandor" / "workflow-rules" / "feature.yaml"
+    rule.write_text(rule.read_text().replace("approval: none", "approval: before_run"))
+    _start(ready, "private words")
+    shown = _run(ready, "approval", "approve", _run(ready, "approval", "list").split()[0], "--yes")
+    assert "workflow feature:\n" in shown
+    assert "    - id: review\n" in shown
+    assert "environment: SPECKIT_INTEGRATION_CLAUDE_EXTRA_ARGS=" in shown
+    assert "  private words\n" in shown
+
+
+def test_too_long_prompt_is_named_as_the_cause(ready: Path) -> None:
+    operation = _start(ready, "x" * 2_500_000)
+    _work(ready)
+    assert "the prompt is too long" in _status(ready, operation)
+
+
+@pytest.mark.parametrize(
+    ("version", "code"),
+    [("1.4.4", "WORKFLOW_VERSION_UNSUPPORTED"), (None, "RUNNER_UNAVAILABLE")],
+)
+def test_unusable_spec_kit_is_reported_before_an_agent_runs(
+    ready: Path, monkeypatch: pytest.MonkeyPatch, version: str | None, code: str
+) -> None:
+    tools = ready.parent / "other-tools"
+    tools.mkdir()
+    for name in ("git", "ps"):
+        found = shutil.which(name)
+        assert found is not None
+        (tools / name).symlink_to(found)
+    if version:
+        (tools / "specify").write_text(f"#!/bin/sh\necho specify {version}\n")
+        (tools / "specify").chmod(0o755)
+    operation = _start(ready)
+    monkeypatch.setenv("PATH", str(tools))
+    _work(ready)
+    assert f"error: {code}: " in _status(ready, operation)
+    assert not (ready.parent / "calls").exists()

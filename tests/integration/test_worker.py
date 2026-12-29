@@ -15,6 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from mandor.adapters.runners.local import LocalRunner
+from mandor.adapters.workflow_engines.builtin import BuiltinWorkflowEngine
 from mandor.application.orchestration.leases import LeaseLost, OperationLeases
 from mandor.application.orchestration.worker import Worker
 from mandor.infrastructure.clock import SystemClock
@@ -137,7 +138,8 @@ def _work(
 
     async def use(leases: OperationLeases) -> None:
         runner = LocalRunner(load_config(config_file).data_path, os.environ, grace_seconds=1)
-        worker = Worker(leases, runner, open_log(), heartbeat_seconds=0.1)
+        engines = {"builtin": BuiltinWorkflowEngine(runner)}
+        worker = Worker(leases, runner, engines, open_log(), heartbeat_seconds=0.1)
         stop = asyncio.Event()
 
         def wait_until_idle() -> None:

@@ -54,20 +54,56 @@ class GitClone:
 
     async def changes(self, path: Path, base_commit: str) -> Changes:
         """Compare a worktree with the commit it started from."""
-        common = await self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        # The agent can write to the `.git` file of its worktree. Following it could lead to a
-        # configuration that makes git run a program of the agent's choice.
-        worktree = (
-            f"--git-dir={common}/worktrees/{path.name}",
-            f"--work-tree={path}",
-            *("-c", "core.fsmonitor=false"),
-        )
+        worktree = await self._in(path)
         commits = await self._git(*worktree, "rev-list", "--count", f"{base_commit}..HEAD")
         status = await self._git(
             *worktree,
             *("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"),
         )
         return Changes(commits=int(commits), uncommitted=tuple(status.splitlines()))
+
+    async def exclude(self, pattern: str) -> None:
+        """Hide untracked files from git, in the clone and all its worktrees."""
+        file = Path(await self._common_folder()) / "info" / "exclude"
+        try:
+            await asyncio.to_thread(_add_line, file, pattern)
+        except OSError as error:
+            raise self._failed(f"cannot write {file}: {error.strerror}") from error
+
+    async def tracked(self, path: Path, folder: str) -> set[str]:
+        """Return the tracked files of a folder, relative to the worktree."""
+        files = await self._git(*await self._in(path), "ls-files", "-z", "--", folder)
+        return set(files.split("\0")) - {""}
+
+    async def differs(self, path: Path, commit: str, folder: str) -> bool:
+        """Tell whether tracked files of a folder are not as they were in a commit."""
+        options = ("diff", "--name-only", "--no-ext-diff", commit)
+        return bool(await self._git(*await self._in(path), *options, "--", folder))
+
+    async def clean(self, path: Path, folder: str) -> None:
+        """Remove everything git does not track from a folder of a worktree."""
+        await self._git(*await self._in(path), "clean", "-ffdxq", "--", folder)
+
+    async def run_in(self, path: Path, *arguments: str) -> tuple[int, str, str]:
+        """Run git in a worktree and return its exit code, output, and errors."""
+        return await self._run("-C", str(path), *await self._in(path), *arguments)
+
+    async def use_ssh_without_questions(self) -> None:
+        """Let a missing key or unknown host fail, where nobody could answer."""
+        _, ssh, _ = await self._run("config", "core.sshCommand")
+        self._environment["GIT_SSH_COMMAND"] = f"{ssh.strip() or 'ssh'} -o BatchMode=yes"
+
+    async def _common_folder(self) -> str:
+        return await self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
+
+    async def _in(self, path: Path) -> tuple[str, ...]:
+        # The agent can write to the `.git` file of its worktree. Following it could lead to a
+        # configuration that makes git run a program of the agent's choice.
+        return (
+            f"--git-dir={await self._common_folder()}/worktrees/{path.name}",
+            f"--work-tree={path}",
+            *("-c", "core.fsmonitor=false"),
+        )
 
     async def _require_clone(self) -> None:
         if not self._directory.is_dir():
@@ -78,15 +114,14 @@ class GitClone:
             raise self._failed(f"{self._directory} is not the root of a git clone")
 
     async def _fetch(self, refspec: str) -> None:
-        _, ssh, _ = await self._run("config", "core.sshCommand")
-        self._environment["GIT_SSH_COMMAND"] = f"{ssh.strip() or 'ssh'} -o BatchMode=yes"
+        await self.use_ssh_without_questions()
         await self._git("fetch", "--no-tags", "origin", refspec)
 
     async def _git(self, *arguments: str) -> str:
         code, output, errors = await self._run(*arguments)
         if code != 0:
             reason = errors.strip().splitlines()[-1:] or [f"exit code {code}"]
-            raise self._failed(f"git failed: {_CREDENTIALS.sub('***@', reason[0])}")
+            raise self._failed(f"git failed: {without_credentials(reason[0])}")
         return output.rstrip("\n")
 
     async def _run(self, *arguments: str) -> tuple[int, str, str]:
@@ -123,6 +158,19 @@ class GitClone:
             f"repository {self._repository.name}: {reason}",
             details={"repository": self._repository.name},
         )
+
+
+def without_credentials(text: str) -> str:
+    return _CREDENTIALS.sub("***@", text)
+
+
+def _add_line(file: Path, line: str) -> None:
+    text = file.read_text(encoding="utf-8", errors="surrogateescape") if file.exists() else ""
+    if line in text.splitlines():
+        return
+    file.parent.mkdir(exist_ok=True)
+    with file.open("a", encoding="utf-8") as stream:
+        stream.write(f"{line}\n" if text.endswith("\n") or not text else f"\n{line}\n")
 
 
 def _discard(folder: Path) -> None:

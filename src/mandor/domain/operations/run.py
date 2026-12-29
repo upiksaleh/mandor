@@ -18,3 +18,5 @@ class OperationRun:
     setup_done: bool = False
     pid: int | None = None
     process_started: str | None = None
+    engine_run_id: str | None = None
+    """The run of the workflow engine. A new one replaces it when it cannot be continued."""

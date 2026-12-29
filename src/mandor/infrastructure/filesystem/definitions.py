@@ -4,14 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import AfterValidator, Field, ValidationError
 
+from mandor.adapters.workflow_engines import speckit_definition as speckit
 from mandor.application.prompts.template import template_problems
 from mandor.domain.common.digest import digest
 from mandor.domain.common.errors import ErrorCode, MandorError
 from mandor.domain.workflows.model import (
     AgentProfile,
+    ApprovalMode,
     Definitions,
+    EngineWorkflow,
     InputField,
     InputType,
     PromptTemplate,
@@ -24,7 +27,17 @@ _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _FRONT_MATTER = re.compile(r"---\n(.*?)^---\n(.*)", re.DOTALL | re.MULTILINE)
 
 InputName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
-EnvironmentEntry = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*(=|$)")]
+
+
+def _is_not_reserved(entry: str) -> str:
+    if entry.upper().startswith("MANDOR_"):
+        raise ValueError("variables of mandor itself are never passed on")
+    return entry
+
+
+EnvironmentEntry = Annotated[
+    str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*(=|$)"), AfterValidator(_is_not_reserved)
+]
 
 
 class WorkflowEntry(Section):
@@ -33,7 +46,7 @@ class WorkflowEntry(Section):
     workflow: Text | None = None
     prompt: Text
     role: Text
-    approval: Literal["none", "before_run"]
+    approval: ApprovalMode
     trigger: dict[str, Any] | None = None
 
 
@@ -64,13 +77,16 @@ class _File:
 
 
 def load_definitions(folder: Path, default_engine: str) -> Definitions:
-    """Read and check every file, so a mistake shows before an agent runs."""
+    """Read and check every file, so a mistake shows before an agent runs.
+
+    Workflows of Spec Kit are read from `.specify/` next to the folder.
+    """
     prompts = {
         file.name: _prompt(file)
         for file in _files(folder / "prompts", ".md", ErrorCode.PROMPT_TEMPLATE_INVALID)
     }
     workflows = {
-        file.name: _workflow(file, default_engine, prompts)
+        file.name: _workflow(file, default_engine, prompts, folder.parent / ".specify")
         for file in _files(folder / "workflow-rules", ".yaml", ErrorCode.WORKFLOW_INVALID)
     }
     profiles = {
@@ -94,14 +110,18 @@ def _files(folder: Path, suffix: str, code: ErrorCode) -> Iterator[_File]:
         invalid = invalid_at(path)
         if not _NAME.fullmatch(path.stem):
             raise invalid("the name may only use lowercase letters, digits, and hyphens")
-        try:
-            content = path.read_bytes()
-            text = content.decode().replace("\r\n", "\n")
-        except OSError as error:
-            raise invalid(f"cannot read the file: {error.strerror}") from error
-        except UnicodeDecodeError:
-            raise invalid("not valid UTF-8") from None
-        yield _File(path.stem, text, digest(content), invalid)
+        yield _read(path, path.stem, invalid)
+
+
+def _read(path: Path, name: str, invalid: Callable[[str], MandorError]) -> _File:
+    try:
+        content = path.read_bytes()
+        text = content.decode().replace("\r\n", "\n")
+    except OSError as error:
+        raise invalid(f"cannot read the file: {error.strerror}") from error
+    except UnicodeDecodeError:
+        raise invalid("not valid UTF-8") from None
+    return _File(name, text, digest(content), invalid)
 
 
 def _prompt(file: _File) -> PromptTemplate:
@@ -124,16 +144,18 @@ def _prompt(file: _File) -> PromptTemplate:
     )
 
 
-def _workflow(file: _File, default_engine: str, prompts: dict[str, PromptTemplate]) -> WorkflowRule:
+def _workflow(
+    file: _File, default_engine: str, prompts: dict[str, PromptTemplate], speckit_folder: Path
+) -> WorkflowRule:
     entry = _validated(WorkflowEntry, parse_mapping(file.text, file.invalid), file)
     engine = entry.engine or default_engine
     problems: list[str] = []
-    if engine != "builtin":
-        problems.append(f"engine: {engine} is not supported yet")
-    elif entry.workflow is not None:
+    if engine not in ("builtin", "speckit"):
+        problems.append(f"engine: {engine} is not supported")
+    if engine == "builtin" and entry.workflow is not None:
         problems.append("workflow: not used by engine builtin")
-    if entry.approval != "none":
-        problems.append(f"approval: {entry.approval} is not supported yet")
+    if engine == "speckit" and not _NAME.fullmatch(entry.workflow or ""):
+        problems.append("workflow: engine speckit needs the ID of a workflow in .specify/workflows")
     if entry.trigger is not None:
         problems.append("trigger: not supported yet")
     if entry.prompt not in prompts:
@@ -147,6 +169,31 @@ def _workflow(file: _File, default_engine: str, prompts: dict[str, PromptTemplat
         engine=engine,
         prompt=entry.prompt,
         role=entry.role,
+        approval=entry.approval,
+        engine_workflow=_speckit_workflow(speckit_folder, entry.workflow or "")
+        if engine == "speckit"
+        else None,
+    )
+
+
+def _speckit_workflow(folder: Path, name: str) -> EngineWorkflow:
+    path = folder / "workflows" / name / "workflow.yml"
+
+    def invalid(reason: str) -> MandorError:
+        return MandorError(
+            ErrorCode.WORKFLOW_INVALID, f"{path}: {reason}", details={"file": str(path)}
+        )
+
+    file = _read(path, name, invalid)
+    content = parse_mapping(file.text, invalid)
+    problems = speckit.problems_of(content)
+    if problems:
+        raise _invalid_entry(file, problems)
+    return EngineWorkflow(
+        name=name,
+        definition=file.text,
+        steps=tuple(speckit.steps_of(content)),
+        warnings=tuple(f"{path}: {warning}" for warning in speckit.warnings_of(content)),
     )
 
 

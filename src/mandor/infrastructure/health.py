@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
+from mandor.adapters.workflow_engines import speckit_definition as speckit
 from mandor.application.queries.doctor import CheckResult, CheckStatus, DoctorReport
 from mandor.domain.common.errors import MandorError
 from mandor.domain.workflows.model import Definitions
@@ -19,7 +20,7 @@ from mandor.infrastructure.persistence.schema import (
 )
 from mandor.infrastructure.worker_lock import is_worker_alive
 
-_GIT_TIMEOUT_SECONDS = 10
+_TIMEOUT_SECONDS = 10
 
 
 def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
@@ -44,6 +45,7 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
             _check_worker(config.data_path),
+            _check_approvals(),
         )
     )
 
@@ -57,6 +59,8 @@ def _check_definitions(config: LoadedConfig) -> Iterator[CheckResult]:
         return
     yield CheckResult("definitions", CheckStatus.OK, str(folder))
     yield from _check_commands(definitions)
+    if any(rule.engine_workflow for rule in definitions.workflows.values()):
+        yield _check_speckit()
 
 
 def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
@@ -75,6 +79,17 @@ def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
             )
 
 
+def _check_speckit() -> CheckResult:
+    try:
+        output = _output("specify", "--version")
+        speckit.check_version(output)
+    except MandorError as error:
+        return CheckResult("spec kit", CheckStatus.WARN, error.message)
+    except (OSError, subprocess.SubprocessError):
+        return CheckResult("spec kit", CheckStatus.WARN, speckit.MISSING)
+    return CheckResult("spec kit", CheckStatus.OK, output)
+
+
 def _check_worker(data_path: Path) -> CheckResult:
     if is_worker_alive(data_path):
         return CheckResult("worker", CheckStatus.OK, "running")
@@ -82,6 +97,16 @@ def _check_worker(data_path: Path) -> CheckResult:
         "worker",
         CheckStatus.WARN,
         "not running, so operations stay queued; run `mandor worker run`",
+    )
+
+
+def _check_approvals() -> CheckResult:
+    # The setting that would run agents as another user does not exist yet.
+    return CheckResult(
+        "approvals",
+        CheckStatus.WARN,
+        "agents run as you and could approve their own work; only their sandbox prevents it, "
+        "so keep the sandbox options in every agent profile",
     )
 
 
@@ -169,13 +194,17 @@ def _inspect_clone(directory: Path, *, has_git: bool) -> tuple[CheckStatus, str]
 
 
 def _git(*arguments: str) -> str:
+    return _output("git", *arguments)
+
+
+def _output(*command: str) -> str:
     # GIT_DIR and friends would make git answer about another repository.
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     return subprocess.run(
-        ["git", *arguments],
+        command,
         env=environment,
         check=True,
         capture_output=True,
         text=True,
-        timeout=_GIT_TIMEOUT_SECONDS,
+        timeout=_TIMEOUT_SECONDS,
     ).stdout.strip()

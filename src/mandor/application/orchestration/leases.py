@@ -3,9 +3,11 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
+from mandor.application.handlers.approvals import expire
 from mandor.application.ports.clock import Clock
 from mandor.application.ports.ids import IdGenerator
 from mandor.application.ports.unit_of_work import UnitOfWork, UnitOfWorkFactory
+from mandor.domain.approvals.model import ApprovalState, Gate, request_approval
 from mandor.domain.audit.model import AuditRecord
 from mandor.domain.common.ids import IdPrefix
 from mandor.domain.operations.model import Operation, OperationFailure, OperationState, transition
@@ -35,6 +37,8 @@ class Claim:
     run: OperationRun
     snapshot: PromptSnapshot
     repository: RepositorySpec
+    approved_step: str | None
+    """The gate approved last in the run that is continued."""
 
 
 class OperationLeases:
@@ -56,10 +60,13 @@ class OperationLeases:
         self._runner = runner
 
     async def claim(self) -> Claim | None:
-        """Take the oldest queued operation, if there is one."""
+        """Take the oldest queued operation, if there is one. Approvals that expired end first."""
         async with self._unit_of_work() as uow:
+            for approval in await uow.approvals.pending(expired_at=self._clock.now()):
+                await expire(uow, approval, self._clock, self._ids, self._requester)
             operation = await uow.operations.oldest_queued()
             if operation is None:
+                await uow.commit()
                 return None
             operation_id = operation.operation_id
             snapshot = await uow.snapshots.find(operation_id)
@@ -75,6 +82,15 @@ class OperationLeases:
                 pid=None,
                 process_started=None,
             )
+            approval = await uow.approvals.latest(operation_id)
+            gate = approval.gate if approval else None
+            # An approval only counts for the run it was asked for. A later run did other work.
+            approved = (
+                approval is not None
+                and approval.state is ApprovalState.APPROVED
+                and gate is not None
+                and gate.run_id == run.engine_run_id
+            )
             change = transition(operation, OperationState.RUNNING, now)
             await uow.operations.save(change)
             await uow.runs.save(run)
@@ -85,6 +101,7 @@ class OperationLeases:
             run=run,
             snapshot=snapshot,
             repository=project.repository(operation.repository),
+            approved_step=gate.step if gate and approved else None,
         )
 
     async def renew(self, lease: Lease) -> None:
@@ -101,9 +118,16 @@ class OperationLeases:
             await uow.runs.save(replace(run, **changes))
             await uow.commit()
 
-    async def finish(self, lease: Lease, failure: OperationFailure | None) -> Operation:
-        """End the run. A report that comes too late is audited and changes no state."""
+    async def finish(self, lease: Lease, outcome: OperationFailure | Gate | None) -> Operation:
+        """End the run, for good or until its gate is decided.
+
+        A report that comes too late is audited and changes no state.
+        """
+        failure = outcome if isinstance(outcome, OperationFailure) else None
+        gate = outcome if isinstance(outcome, Gate) else None
         ended = OperationState.FAILED if failure else OperationState.SUCCEEDED
+        if gate:
+            ended = OperationState.AWAITING_APPROVAL
         now = self._clock.now()
         async with self._unit_of_work() as uow:
             operation, run = await _load(uow, lease.operation_id)
@@ -113,6 +137,9 @@ class OperationLeases:
                 change = transition(operation, ended, now, failure)
                 await uow.operations.save(change)
                 operation = change.operation
+                if gate:
+                    approval_id = self._ids.new(IdPrefix.APPROVAL)
+                    uow.approvals.add(request_approval(approval_id, operation, now, gate))
             else:
                 summary = f"a run ended as {ended}, but the operation was already {operation.state}"
             if run.lease_token == lease.token:

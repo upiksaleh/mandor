@@ -300,9 +300,9 @@ async def test_only_the_recorded_process_is_stopped(clone: Path) -> None:
     started = await process.started_at(other.pid)
     assert started
     runner = _runner(clone, grace_seconds=5)
-    await runner.stop_leftover(ProcessIdentity(other.pid, "another time"))
+    await runner.stop_leftover(ProcessIdentity(other.pid, "another time"), interrupt=False)
     assert other.returncode is None
-    await runner.stop_leftover(ProcessIdentity(other.pid, started))
+    await runner.stop_leftover(ProcessIdentity(other.pid, started), interrupt=False)
     assert await other.wait() == -signal.SIGTERM
     assert await process.started_at(other.pid) is None
 

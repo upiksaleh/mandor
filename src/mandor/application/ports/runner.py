@@ -71,8 +71,11 @@ class Runner(Protocol):
         """Run a command to the end. No process it started survives this call."""
         ...
 
-    async def stop_leftover(self, process: ProcessIdentity) -> None:
-        """Stop what an earlier worker left running. Another process is never touched."""
+    async def stop_leftover(self, process: ProcessIdentity, *, interrupt: bool) -> None:
+        """Stop what an earlier worker left running. Another process is never touched.
+
+        `interrupt` asks it to end the way Ctrl-C does.
+        """
         ...
 
     async def report(

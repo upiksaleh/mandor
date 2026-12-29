@@ -1,6 +1,6 @@
 # Describe workflows, prompts, and agents
 
-A workflow gives one prompt to one agent. Starting it creates an operation, which is one piece of work in one repository; see [Run an agent](first-run.md). `mandor workflow list` shows the workflows you have, and `mandor workflow inspect <workflow>` the inputs one takes.
+A workflow gives one prompt to one agent, or to [several agents in steps](multi-step-workflows.md). Starting it creates an operation, which is one piece of work in one repository; see [Run an agent](first-run.md). `mandor workflow list` shows the workflows you have, and `mandor workflow inspect <workflow>` the inputs one takes.
 
 The prompt, the inputs, and the command of the agent are stored when the operation starts. Editing the files later does not change it.
 
@@ -13,10 +13,11 @@ The folder is next to `mandor.yaml`. The file name, in lowercase letters, digits
 | Key | Meaning |
 | --- | --- |
 | `version` | `1` |
-| `engine` | `builtin`. Default: `workflow_engine` under `defaults` in `mandor.yaml` |
+| `engine` | `builtin` for one agent, `speckit` for several steps. Default: `workflow_engine` under `defaults` in `mandor.yaml` |
+| `workflow` | Only for `speckit`: folder of the workflow in `.specify/workflows/` |
 | `prompt` | Name of the prompt |
 | `role` | Role the agent must have in the project |
-| `approval` | `none` |
+| `approval` | `none`, or `before_run` to [wait for your approval](multi-step-workflows.md#wait-for-your-approval) |
 
 ### `prompts/<prompt>.md`
 
@@ -46,7 +47,7 @@ These variables exist besides `input`:
 | --- | --- |
 | `version` | `1` |
 | `command` | Program and arguments as a list, started without a shell. It receives the prompt on standard input |
-| `env` | Names of additional environment variables to pass on, or `NAME=value`. Never a secret. `MANDOR_` variables are not passed on |
+| `env` | Names of additional environment variables to pass on, or `NAME=value`. Never a secret. Names that start with `MANDOR_` are refused |
 | `timeout_minutes` | How long the agent may run |
 | `instructions` | Text placed before every prompt |
 

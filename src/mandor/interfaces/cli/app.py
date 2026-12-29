@@ -5,6 +5,7 @@ import typer
 
 from mandor.composition.container import Container
 from mandor.interfaces.cli.agent import agent_app
+from mandor.interfaces.cli.approval import approval_app
 from mandor.interfaces.cli.audit import audit_app
 from mandor.interfaces.cli.config import config_app
 from mandor.interfaces.cli.context import container_of
@@ -24,6 +25,7 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 app.add_typer(agent_app, name="agent")
+app.add_typer(approval_app, name="approval")
 app.add_typer(audit_app, name="audit")
 app.add_typer(config_app, name="config")
 app.add_typer(db_app, name="db")

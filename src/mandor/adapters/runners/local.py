@@ -1,10 +1,12 @@
+import errno
 import os
+import signal
 import tempfile
 from asyncio import Event
 from collections.abc import Awaitable, Callable, Mapping
 from io import FileIO
 from pathlib import Path
-from subprocess import STDOUT
+from typing import IO
 
 from mandor.adapters.runners import process as processes
 from mandor.adapters.runners.git import GitClone
@@ -61,13 +63,13 @@ class LocalRunner:
         self._fetch_seconds = fetch_seconds
 
     async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
-        path = self._worktree(operation_id)
+        path = self.worktree(operation_id)
         try:
             path.parent.mkdir(mode=0o700, exist_ok=True)
-            clone = GitClone(repository, self._environment, self._fetch_seconds, halt)
-            return await clone.add_worktree(path, _branch(operation_id))
+            clone = self.clone(repository, self._fetch_seconds, halt)
+            return await clone.add_worktree(path, branch_of(operation_id))
         except OSError as error:
-            raise _failed(f"cannot create the worktree {path}: {error.strerror}") from error
+            raise failed(f"cannot create the worktree {path}: {error.strerror}") from error
 
     async def run(
         self,
@@ -76,59 +78,96 @@ class LocalRunner:
         halt: Event,
     ) -> None:
         program = request.command[0]
-        worktree = self._worktree(request.operation_id)
+        try:
+            code = await self._run(request, on_start, halt, None)
+        except FileNotFoundError as error:
+            raise failed(f"{request.label} command {program} was not found") from error
+        if code != 0:
+            how = f"exit code {code}" if code > 0 else f"signal {-code}"
+            raise failed(f"{request.label} {program} ended with {how}")
+
+    async def run_captured(
+        self,
+        request: RunRequest,
+        on_start: Callable[[ProcessIdentity], Awaitable[None]] | None,
+        halt: Event,
+    ) -> tuple[int, str]:
+        """Return the exit code and standard output, for a command that reports in a format.
+
+        The log only gets the errors. To end the command early, it is interrupted like with
+        Ctrl-C. An unknown command raises `FileNotFoundError`.
+        """
+        with tempfile.TemporaryFile() as output:
+            code = await self._run(request, on_start, halt, output)
+            output.seek(0)
+            return code, output.read().decode(errors="replace")
+
+    async def _run(
+        self,
+        request: RunRequest,
+        on_start: Callable[[ProcessIdentity], Awaitable[None]] | None,
+        halt: Event,
+        output: IO[bytes] | None,
+    ) -> int:
+        program = request.command[0]
+        worktree = self.worktree(request.operation_id)
         if not worktree.is_dir():
-            raise _failed(f"the worktree {worktree} is gone; start a new operation")
+            raise failed(f"the worktree {worktree} is gone; start a new operation")
         try:
             # Files instead of pipes: a large output cannot block, and needs no memory here.
             with tempfile.TemporaryFile() as stdin, self._open_log(request.operation_id) as log:
                 log.write(f"[mandor] {request.label}: {program}\n".encode())
                 stdin.write(request.stdin.encode())
                 stdin.seek(0)
-                code = await processes.run_process(
+                return await processes.run_process(
                     request.command,
                     cwd=worktree,
                     env=agent_environment(request.env, self._environment),
                     stdin=stdin,
-                    stdout=log,
-                    stderr=STDOUT,
+                    stdout=output or log,
+                    stderr=log,
                     timeout_seconds=request.timeout_seconds,
                     grace_seconds=self._grace_seconds,
                     halt=halt,
                     on_start=on_start,
+                    stop_signal=signal.SIGINT if output else signal.SIGTERM,
                 )
         except TimeoutError:
             minutes = f"{request.timeout_seconds / 60:g} minutes"
-            raise _failed(f"{request.label} {program} did not finish within {minutes}") from None
-        except FileNotFoundError as error:
-            raise _failed(f"{request.label} command {program} was not found") from error
+            raise failed(f"{request.label} {program} did not finish within {minutes}") from None
+        except FileNotFoundError:
+            raise
         except OSError as error:
-            raise _failed(f"cannot run {request.label} {program}: {error.strerror}") from error
-        if code != 0:
-            how = f"exit code {code}" if code > 0 else f"signal {-code}"
-            raise _failed(f"{request.label} {program} ended with {how}")
+            reason = error.strerror
+            if error.errno == errno.E2BIG:
+                reason = "the prompt is too long to be passed as an argument"
+            raise failed(f"cannot run {request.label} {program}: {reason}") from error
 
-    async def stop_leftover(self, process: ProcessIdentity) -> None:
-        await processes.stop_leftover(process, self._grace_seconds)
+    async def stop_leftover(self, process: ProcessIdentity, *, interrupt: bool) -> None:
+        stop_signal = signal.SIGINT if interrupt else signal.SIGTERM
+        await processes.stop_leftover(process, stop_signal, self._grace_seconds)
+
+    def clone(self, repository: RepositorySpec, seconds: float, halt: Event) -> GitClone:
+        return GitClone(repository, self._environment, seconds, halt)
 
     async def report(
         self, operation_id: str, repository: RepositorySpec, base_commit: str
     ) -> RunReport:
-        path = self._worktree(operation_id)
+        path = self.worktree(operation_id)
         try:
-            clone = GitClone(repository, self._environment, _REPORT_SECONDS, Event())
+            clone = self.clone(repository, _REPORT_SECONDS, Event())
             changes = await clone.changes(path, base_commit) if path.is_dir() else None
         except MandorError:
             changes = None
         return RunReport(
             worktree=str(path),
-            branch=_branch(operation_id),
+            branch=branch_of(operation_id),
             log=str(self._log(operation_id)),
             changes=changes,
             output=_tail(self._log(operation_id)),
         )
 
-    def _worktree(self, operation_id: str) -> Path:
+    def worktree(self, operation_id: str) -> Path:
         return self._data_path / "worktrees" / operation_id
 
     def _log(self, operation_id: str) -> Path:
@@ -140,7 +179,7 @@ class LocalRunner:
         return FileIO(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
 
 
-def _branch(operation_id: str) -> str:
+def branch_of(operation_id: str) -> str:
     return f"mandor/{operation_id}"
 
 
@@ -155,5 +194,5 @@ def _tail(path: Path) -> tuple[str, ...]:
     return tuple(content.decode(errors="replace").splitlines()[-_TAIL_LINES:])
 
 
-def _failed(message: str) -> MandorError:
+def failed(message: str) -> MandorError:
     return MandorError(ErrorCode.RUNNER_EXECUTION_FAILED, message)

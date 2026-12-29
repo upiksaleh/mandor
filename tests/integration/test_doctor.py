@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -51,6 +52,7 @@ def test_complete_installation_is_healthy(installed: Path) -> None:
     assert set(checks) == {
         "agent claude-vps",
         "agent profile claude-vps",
+        "approvals",
         "worker",
         "config",
         "definitions",
@@ -59,6 +61,8 @@ def test_complete_installation_is_healthy(installed: Path) -> None:
         "git",
         "repository example/app",
     }
+    # Nothing separates an agent from the approvals but its own sandbox.
+    assert checks.pop("approvals").startswith("warn agents run as you")
     assert all(check.startswith("ok ") for check in checks.values())
 
 
@@ -143,3 +147,32 @@ def test_gaps_that_keep_work_waiting_are_warnings(installed: Path) -> None:
     assert checks["agent codex"].startswith("warn has a role but is not registered")
     assert checks["agent claude-vps"] == "ok registered"
     assert checks["agent profile claude-vps"].startswith("warn command absent-agent was not found")
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("specify 1.4.4", "warn specify 1.4.4 is too old"),
+        ("specify 1.4.5", "ok specify 1.4.5"),
+        ("specify 1.10.0", "ok specify 1.10.0"),
+        (None, "warn specify was not found"),
+    ],
+)
+def test_spec_kit_is_checked_when_a_workflow_needs_it(
+    installed: Path, monkeypatch: pytest.MonkeyPatch, version: str | None, expected: str
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    tools = installed.parent / "tools"
+    tools.mkdir()
+    (tools / "git").symlink_to(git)
+    if version:
+        (tools / "specify").write_text(f"#!/bin/sh\necho {version}\n")
+        (tools / "specify").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    assert "spec kit" not in _doctor(installed)[1]
+    examples = CliRunner().invoke(app, ["--config", str(installed.parent / "x.yaml"), "init"])
+    assert examples.exit_code == 0
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 0
+    assert checks["spec kit"].startswith(expected)

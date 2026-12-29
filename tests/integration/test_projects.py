@@ -177,7 +177,10 @@ def test_init_writes_a_working_example(tmp_path: Path, monkeypatch: pytest.Monke
     created = CliRunner().invoke(app, ["init"]).stdout.splitlines()
     assert created[0] == f"created {path}"
     assert set(created[1:]) == {
-        f"created {file}" for file in (tmp_path / ".mandor").rglob("*.*") if file.is_file()
+        f"created {file}"
+        for folder in (".mandor", ".specify")
+        for file in (tmp_path / folder).rglob("*.*")
+        if file.is_file()
     }
     _run(path, "config", "validate")
     head, example = path.read_text().split("# projects:\n")

@@ -134,6 +134,23 @@ class OperationRunRow(Base):
     setup_done: Mapped[bool]
     pid: Mapped[int | None]
     process_started: Mapped[str | None]
+    engine_run_id: Mapped[str | None]
+
+
+class ApprovalRow(Base):
+    __tablename__ = "approvals"
+
+    approval_id: Mapped[str] = mapped_column(primary_key=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("operations.operation_id"), index=True)
+    requester: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    gate: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    state: Mapped[str]
+    approver: Mapped[str | None]
+    channel: Mapped[str | None]
+    decided_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    evidence: Mapped[str | None]
 
 
 class PromptSnapshotRow(Base):
@@ -155,6 +172,9 @@ class PromptSnapshotRow(Base):
     command: Mapped[list[str]] = mapped_column(JSON)
     env: Mapped[list[str]] = mapped_column(JSON)
     timeout_minutes: Mapped[int]
+    engine: Mapped[str]
+    engine_workflow: Mapped[str | None]
+    engine_definition: Mapped[str | None]
 
 
 class IdempotencyKeyRow(Base):

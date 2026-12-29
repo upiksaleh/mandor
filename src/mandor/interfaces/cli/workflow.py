@@ -1,5 +1,6 @@
 import typer
 
+from mandor.domain.workflows.model import WorkflowStep
 from mandor.interfaces.cli.context import container_of
 from mandor.interfaces.cli.start import (
     AgentOption,
@@ -47,9 +48,22 @@ def inspect(ctx: typer.Context, workflow: str) -> None:
         f"  engine: {rule.engine}",
         f"  prompt: {rule.prompt}",
         f"  role: {rule.role}",
+        f"  approval: {rule.approval}",
     ]
     lines += [
         f"  input {field.name}: {field.type}, {'required' if field.required else 'optional'}"
         for field in definitions.prompts[rule.prompt].inputs
     ]
+    if rule.engine_workflow:
+        lines.append(f"  workflow: {rule.engine_workflow.name}")
+        lines += [_render_step(step) for step in rule.engine_workflow.steps]
     typer.echo("\n".join(lines))
+
+
+def _render_step(step: WorkflowStep) -> str:
+    details = [step.type]
+    if step.type in ("prompt", "command") and step.agent:
+        details.append(step.agent)
+    if step.type == "gate":
+        details.append("waits for approval")
+    return f"  {'  ' * step.depth}step {step.name}: {', '.join(details)}"

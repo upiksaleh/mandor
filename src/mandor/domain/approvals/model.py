@@ -1,0 +1,99 @@
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from mandor.domain.common.errors import ErrorCode, MandorError
+from mandor.domain.operations.model import Operation
+
+LIFETIME = timedelta(days=7)
+
+
+class ApprovalState(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Gate:
+    """A step of a workflow run that waits for a decision."""
+
+    run_id: str
+    step: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Approval:
+    """A decision an operation waits for. It leaves `pending` exactly once.
+
+    Without a `gate`, it is about starting the operation at all. `evidence` is the digest of
+    what the approver was shown.
+    """
+
+    approval_id: str
+    operation_id: str
+    requester: str
+    created_at: datetime
+    expires_at: datetime
+    gate: Gate | None = None
+    state: ApprovalState = ApprovalState.PENDING
+    approver: str | None = None
+    channel: str | None = None
+    decided_at: datetime | None = None
+    evidence: str | None = None
+
+
+def request_approval(
+    approval_id: str, operation: Operation, at: datetime, gate: Gate | None = None
+) -> Approval:
+    return Approval(
+        approval_id=approval_id,
+        operation_id=operation.operation_id,
+        requester=operation.requester,
+        created_at=at,
+        expires_at=at + LIFETIME,
+        gate=gate,
+    )
+
+
+def settle(
+    approval: Approval,
+    state: ApprovalState,
+    at: datetime,
+    *,
+    approver: str | None = None,
+    channel: str | None = None,
+    evidence: str | None = None,
+) -> Approval:
+    """The only way to change an approval, and it works once."""
+    if approval.state is not ApprovalState.PENDING:
+        raise already_settled(approval)
+    if state is ApprovalState.PENDING:
+        raise ValueError("settling an approval needs a final state")
+    return replace(
+        approval,
+        state=state,
+        decided_at=at,
+        approver=approver,
+        channel=channel,
+        evidence=evidence,
+    )
+
+
+def already_settled(approval: Approval) -> MandorError:
+    return MandorError(
+        ErrorCode.STATE_TRANSITION_INVALID,
+        f"approval {approval.approval_id} is no longer pending",
+        details={"approval": approval.approval_id},
+    )
+
+
+def approval_not_found(approval_id: str) -> MandorError:
+    return MandorError(
+        ErrorCode.APPROVAL_NOT_FOUND,
+        f"no approval {approval_id}",
+        details={"approval": approval_id},
+    )

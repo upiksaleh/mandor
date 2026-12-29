@@ -23,6 +23,10 @@ class PromptSnapshot:
     command: tuple[str, ...]
     env: tuple[str, ...]
     timeout_minutes: int
+    engine: str
+    engine_workflow: str | None = None
+    engine_definition: str | None = None
+    """What the engine runs instead of `command`, when it has workflows of its own."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
