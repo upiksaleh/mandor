@@ -11,9 +11,11 @@ from mandor.cli.config import config_app
 from mandor.cli.context import container_of
 from mandor.cli.db import db_app
 from mandor.cli.errors import ErrorReportingGroup
+from mandor.cli.event import event_app
 from mandor.cli.operation import operation_app
 from mandor.cli.plugin import plugin_app
 from mandor.cli.project import project_app
+from mandor.cli.server import server_app
 from mandor.cli.worker import worker_app
 from mandor.cli.workflow import workflow_app
 from mandor.version import VERSION
@@ -42,11 +44,17 @@ app.add_typer(config_app, name="config")
 app.add_typer(db_app, name="db")
 
 
+app.add_typer(event_app, name="event")
+
+
 app.add_typer(operation_app, name="operation")
 
 
 app.add_typer(plugin_app, name="plugin")
 app.add_typer(project_app, name="project")
+
+
+app.add_typer(server_app, name="server")
 
 
 app.add_typer(worker_app, name="worker")

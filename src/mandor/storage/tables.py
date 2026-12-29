@@ -92,6 +92,40 @@ class AgentRegistrationRow(Base):
     default_project_granted: Mapped[bool]
 
 
+class WorkItemRow(Base):
+    __tablename__ = "work_items"
+    __table_args__ = (UniqueConstraint("project_id", "provider", "external_ref"),)
+
+    work_item_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.project_id"))
+    provider: Mapped[str]
+    external_ref: Mapped[str]
+    title: Mapped[str]
+    url: Mapped[str]
+
+
+class OutboxEventRow(Base):
+    __tablename__ = "outbox_events"
+    __table_args__ = (UniqueConstraint("source", "delivery_id"),)
+
+    event_id: Mapped[str] = mapped_column(primary_key=True)
+    source: Mapped[str]
+    event_type: Mapped[str]
+    delivery_id: Mapped[str]
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.project_id"))
+    repository: Mapped[str | None]
+    work_item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.work_item_id"))
+    external_ref: Mapped[str]
+    actor_ref: Mapped[str]
+    occurred_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    received_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    correlation_id: Mapped[str]
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    before: Mapped[list[str]] = mapped_column(JSON)
+    after: Mapped[list[str]] = mapped_column(JSON)
+    outcomes: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON(none_as_null=True))
+
+
 class OperationRow(Base):
     __tablename__ = "operations"
 
@@ -108,6 +142,7 @@ class OperationRow(Base):
     failure_code: Mapped[str | None]
     failure_message: Mapped[str | None]
     failure_retryable: Mapped[bool | None]
+    work_item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.work_item_id"))
 
 
 class OperationEventRow(Base):

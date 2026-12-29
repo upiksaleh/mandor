@@ -59,6 +59,8 @@ class Operation:
     state: OperationState = OperationState.REQUESTED
     revision: int = 1
     failure: OperationFailure | None = None
+    work_item_id: str | None = None
+    """The task elsewhere that started it, if one did."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

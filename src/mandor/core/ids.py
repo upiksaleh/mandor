@@ -11,12 +11,14 @@ class IdPrefix(StrEnum):
     APPROVAL = "apr"
     AUDIT = "aud"
     CORRELATION = "cor"
+    EVENT = "evt"
     IDEMPOTENCY = "idem"
     LEASE = "lease"
     OPERATION = "op"
     PROJECT = "prj"
     REGISTRATION = "reg"
     REPOSITORY = "repo"
+    WORK_ITEM = "wi"
 
 
 def format_id(prefix: IdPrefix, entropy: bytes) -> str:

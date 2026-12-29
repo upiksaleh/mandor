@@ -14,11 +14,13 @@ classifiers = [
 dependencies = [
     "aiosqlite>=0.22.1",
     "alembic>=1.20.1",
+    "fastapi>=0.170.2",
     "jinja2>=3.1.6",
     "pydantic-settings[yaml]>=2.16.4",
     "sqlalchemy[asyncio]>=2.1.10",
     "structlog>=26.1.0",
     "typer>=0.30.3",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
@@ -27,6 +29,7 @@ mandor = "mandor.cli.main:app"
 # The plugins that come with mandor are found the same way as all others.
 [project.entry-points."mandor.plugins"]
 builtin = "mandor.plugins.builtin:plugin"
+github = "mandor.plugins.github:plugin"
 local_runner = "mandor.plugins.local_runner:plugin"
 push_branch = "mandor.plugins.push_branch:plugin"
 speckit = "mandor.plugins.speckit:plugin"
@@ -38,6 +41,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "anyio>=4.16.0",
+    "httpx>=0.29.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "ruff>=0.17.8",

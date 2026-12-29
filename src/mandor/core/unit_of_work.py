@@ -5,6 +5,7 @@ from typing import Protocol, Self
 from mandor.core.agents.model import AgentRepository
 from mandor.core.approvals.model import ApprovalRepository
 from mandor.core.audit import AuditLog
+from mandor.core.events.model import EventRepository, WorkItemRepository
 from mandor.core.operations.model import (
     IdempotencyKeys,
     OperationRepository,
@@ -27,6 +28,9 @@ class UnitOfWork(Protocol):
     def audit(self) -> AuditLog: ...
 
     @property
+    def events(self) -> EventRepository: ...
+
+    @property
     def idempotency(self) -> IdempotencyKeys: ...
 
     @property
@@ -40,6 +44,9 @@ class UnitOfWork(Protocol):
 
     @property
     def snapshots(self) -> SnapshotRepository: ...
+
+    @property
+    def work_items(self) -> WorkItemRepository: ...
 
     async def __aenter__(self) -> Self: ...
 

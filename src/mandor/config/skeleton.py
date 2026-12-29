@@ -45,6 +45,15 @@ prompt: implement
 # The agent with this role in the project does the work.
 role: developer
 approval: none
+# To start it with a label on a GitHub issue as well, remove the "# " below and run the server.
+# trigger:
+#   event: github.issues.labeled
+#   label: ready-dev
+#   input:
+#     task: |
+#       {{ work_item.title }}
+#
+#       {{ work_item.body }}
 """,
     ".mandor/workflow-rules/feature.yaml": """\
 version: 1

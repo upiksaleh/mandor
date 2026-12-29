@@ -32,7 +32,11 @@ def run(
 def list_workflows(ctx: typer.Context) -> None:
     """Show every workflow."""
     workflows = container_of(ctx).load_definitions().workflows.values()
-    lines = [f"{rule.name}: prompt {rule.prompt}, role {rule.role}" for rule in workflows]
+    lines = [
+        f"{rule.name}: prompt {rule.prompt}, role {rule.role}"
+        + (f", on label {rule.trigger.label}" if rule.trigger else "")
+        for rule in workflows
+    ]
     typer.echo("\n".join(lines) or "no workflows")
 
 
@@ -50,6 +54,8 @@ def inspect(ctx: typer.Context, workflow: str) -> None:
         f"  role: {rule.role}",
         f"  approval: {rule.approval}",
     ]
+    if rule.trigger:
+        lines.append(f"  trigger: {rule.trigger.event}, label {rule.trigger.label}")
     lines += [
         f"  input {field.name}: {field.type}, {'required' if field.required else 'optional'}"
         for field in definitions.prompts[rule.prompt].inputs

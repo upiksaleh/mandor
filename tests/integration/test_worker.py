@@ -21,7 +21,7 @@ from mandor.core.ids import RandomIdGenerator
 from mandor.log import open_log
 from mandor.plugins.builtin import BuiltinWorkflowEngine
 from mandor.plugins.local_runner.runner import LocalRunner
-from mandor.sdk import PluginContext
+from mandor.sdk import ErrorCode, MandorError, PluginContext
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import LeaseLost, OperationLeases
@@ -61,6 +61,10 @@ class JumpingClock(SystemClock):
 
     def now(self) -> datetime:
         return super().now() + self.offset
+
+
+async def _no_events() -> None:
+    return None
 
 
 def _invoke(config_file: Path, *arguments: str) -> Any:
@@ -141,7 +145,7 @@ def _work(
     async def use(leases: OperationLeases) -> None:
         runner = LocalRunner(load_config(config_file).data_path, os.environ, grace_seconds=1)
         engines = {"builtin": BuiltinWorkflowEngine(CONTEXT)}
-        worker = Worker(leases, runner, engines, open_log(), heartbeat_seconds=0.1)
+        worker = Worker(leases, _no_events, runner, engines, open_log(), heartbeat_seconds=0.1)
         stop = asyncio.Event()
 
         def wait_until_idle() -> None:
@@ -221,6 +225,29 @@ def test_operations_run_in_the_order_they_were_started(ready: Path) -> None:
     started = [_start(ready) for _ in range(3)]
     _work(ready)
     assert order.read_text().split() == started
+
+
+def test_unreadable_workflows_are_reported_once(
+    ready: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("mandor.worker.loop._IDLE_SECONDS", 0)
+    problems = iter(["broken", "broken", "still broken"])
+
+    async def use(leases: OperationLeases) -> None:
+        stop = asyncio.Event()
+
+        async def dispatch() -> None:
+            if problem := next(problems, None):
+                raise MandorError(ErrorCode.WORKFLOW_INVALID, problem)
+            stop.set()
+
+        runner = LocalRunner(load_config(ready).data_path, os.environ)
+        await Worker(leases, dispatch, runner, {}, open_log()).run(stop)
+
+    _with_leases(ready, use)
+    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    waits = [entry["reason"] for entry in entries if entry["event"] == "event_waits"]
+    assert waits == ["broken", "still broken"]
 
 
 def test_second_worker_is_refused(ready: Path) -> None:

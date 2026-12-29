@@ -1,6 +1,6 @@
 # Architecture
 
-mandor is one Python package with one SQLite database. The CLI and the worker are separate processes that use the same services.
+mandor is one Python package with one SQLite database. The CLI, the worker, and the server are separate processes that use the same services.
 
 ## Packages
 
@@ -13,6 +13,7 @@ mandor is one Python package with one SQLite database. The CLI and the worker ar
 | `config` | reading `mandor.yaml` and `.mandor/` | `core`, `sdk` |
 | `plugins` | the plugins that come with mandor | `sdk` |
 | `cli` | the commands | `app`, `core`, `sdk` |
+| `server` | receiving events over HTTP | `core`, `sdk` |
 
 `app.py` puts everything together. It finds plugins only through `registry.py`, so the ones that come with mandor get no special treatment.
 
@@ -23,7 +24,7 @@ A test enforces the table. It keeps two promises:
 
 ## The life of an operation
 
-1. `mandor workflow run` calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
+1. `mandor workflow run`, or an event, calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
 2. The operation is `queued`, or `awaiting_approval` until somebody decides.
 3. The worker claims it with a lease and asks the runner for a git worktree.
 4. The workflow engine works in that worktree. It ends, fails, or returns a gate, which makes the operation wait for approval again.
@@ -31,3 +32,10 @@ A test enforces the table. It keeps two promises:
 6. `mandor operation publish` hands the worktree to a publisher, which pushes it as a branch.
 
 Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them.
+
+## The life of an event
+
+1. The server hands a request to an event source, which is a plugin. The source checks that the request is genuine and translates it.
+2. `EventService` finds the project that uses the repository and stores the event together with its work item. Only then does the server answer.
+3. The worker takes the oldest waiting event, also while an agent works. For each workflow whose trigger fits it calls `OperationStart`, with an idempotency key made of the event and the workflow. So a worker that dies in between starts nothing twice.
+4. What came of it is stored with the event. `mandor event list` prints it.

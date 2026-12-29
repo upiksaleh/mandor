@@ -82,8 +82,12 @@ def status(ctx: typer.Context, operation: str) -> None:
         f"  repository: {found.repository}",
         f"  agent: {found.agent}",
         f"  workflow: {found.workflow}",
-        f"  started: {found.created_at.isoformat(timespec='seconds')} by {found.requester}",
+        f"  started: {found.created_at.isoformat(timespec='seconds')} by {plain(found.requester)}",
     ]
+    if status.work_item:
+        item = status.work_item
+        lines.append(f"  work item: {plain(f'{item.external_ref} {item.title}')}")
+        lines.append(f"    {plain(item.url)}")
     if status.step:
         lines.append(f"  step: {plain(status.step)}")
     if found.failure:

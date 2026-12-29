@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -15,9 +15,10 @@ from mandor.core.workflows.model import (
     InputField,
     InputType,
     PromptTemplate,
+    Trigger,
     WorkflowRule,
 )
-from mandor.core.workflows.prompts import template_problems
+from mandor.core.workflows.prompts import CONTEXT_FIELDS, WORK_ITEM_FIELDS, template_problems
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.sdk.yaml_mapping import parse_mapping
@@ -39,6 +40,12 @@ EnvironmentEntry = Annotated[
 ]
 
 
+class TriggerEntry(Section):
+    event: Text
+    label: Text
+    input: dict[InputName, str] = Field(default_factory=dict)
+
+
 class WorkflowEntry(Section):
     version: Literal[1]
     engine: Text | None = None
@@ -46,7 +53,7 @@ class WorkflowEntry(Section):
     prompt: Text
     role: Text
     approval: ApprovalMode
-    trigger: dict[str, Any] | None = None
+    trigger: TriggerEntry | None = None
 
 
 class InputEntry(Section):
@@ -76,15 +83,21 @@ class _File:
 
 
 def load_definitions(
-    folder: Path, default_engine: str, engines: Mapping[str, WorkflowEngine]
+    folder: Path,
+    default_engine: str,
+    engines: Mapping[str, WorkflowEngine],
+    event_types: Collection[str],
 ) -> Definitions:
-    """Read and check every file, so a mistake shows before an agent runs."""
+    """Read and check every file, so a mistake shows before an agent runs.
+
+    `event_types` are those a trigger may name.
+    """
     prompts = {
         file.name: _prompt(file)
         for file in _files(folder / "prompts", ".md", ErrorCode.PROMPT_TEMPLATE_INVALID)
     }
     workflows = {
-        file.name: _workflow(file, default_engine, prompts, engines)
+        file.name: _workflow(file, default_engine, prompts, engines, event_types)
         for file in _files(folder / "workflow-rules", ".yaml", ErrorCode.WORKFLOW_INVALID)
     }
     profiles = {
@@ -130,7 +143,8 @@ def _prompt(file: _File) -> PromptTemplate:
     # The added line breaks make reported line numbers those of the file.
     entry = _validated(PromptEntry, parse_mapping(f"\n{settings}", file.invalid), file)
     lines_before = file.text[: match.start(2)].count("\n")
-    problems = template_problems("\n" * lines_before + body, entry.input.keys())
+    known = {**CONTEXT_FIELDS, "input": entry.input.keys()}
+    problems = template_problems("\n" * lines_before + body, known)
     if problems:
         raise _invalid_entry(file, problems)
     return PromptTemplate(
@@ -147,6 +161,7 @@ def _workflow(
     default_engine: str,
     prompts: Mapping[str, PromptTemplate],
     engines: Mapping[str, WorkflowEngine],
+    event_types: Collection[str],
 ) -> WorkflowRule:
     entry = _validated(WorkflowEntry, parse_mapping(file.text, file.invalid), file)
     engine = entry.engine or default_engine
@@ -155,7 +170,7 @@ def _workflow(
     if engine not in engines:
         problems.append(f"engine: {engine} is not supported")
     if entry.trigger is not None:
-        problems.append("trigger: not supported yet")
+        problems += _trigger_problems(entry.trigger, prompts.get(entry.prompt), event_types)
     if entry.prompt not in prompts:
         problems.append(f"prompt: there is no prompts/{entry.prompt}.md")
     try:
@@ -173,7 +188,30 @@ def _workflow(
         role=entry.role,
         approval=entry.approval,
         engine_workflow=engine_workflow,
+        trigger=entry.trigger
+        and Trigger(
+            event=entry.trigger.event, label=entry.trigger.label, inputs=entry.trigger.input
+        ),
     )
+
+
+def _trigger_problems(
+    trigger: TriggerEntry, prompt: PromptTemplate | None, event_types: Collection[str]
+) -> Iterator[str]:
+    """Find what would make every event of this trigger end without an operation."""
+    if trigger.event not in event_types:
+        known = ", ".join(sorted(event_types)) or "none"
+        yield f"trigger.event: {trigger.event} is not supported; known events: {known}"
+    for name, template in trigger.input.items():
+        for problem in template_problems(template, WORK_ITEM_FIELDS):
+            yield f"trigger.input.{name}: {problem}"
+    if prompt is None:
+        return
+    for name in trigger.input.keys() - {field.name for field in prompt.inputs}:
+        yield f"trigger.input.{name}: is not an input of prompt {prompt.name}"
+    for field in prompt.inputs:
+        if field.required and field.name not in trigger.input:
+            yield f"trigger.input: prompt {prompt.name} requires {field.name}"
 
 
 def _profile(file: _File) -> AgentProfile:

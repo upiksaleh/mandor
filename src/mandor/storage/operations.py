@@ -74,6 +74,7 @@ class SqlOperationRepository:
                 "requester",
                 "correlation_id",
                 "created_at",
+                "work_item_id",
             ):
                 values[name] = getattr(operation, name)
             await self._session.execute(insert(OperationRow).values(values))
@@ -130,6 +131,7 @@ def _to_operation(row: OperationRow) -> Operation:
         state=OperationState(row.state),
         revision=row.revision,
         failure=failure,
+        work_item_id=row.work_item_id,
     )
 
 

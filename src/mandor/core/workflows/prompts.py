@@ -54,9 +54,15 @@ CONTEXT_FIELDS: Mapping[str, Collection[str]] = {
     "agent": ("name", "role"),
     "operation": ("id", "workflow"),
 }
+"""What a prompt may use besides its inputs."""
+
+WORK_ITEM_FIELDS: Mapping[str, Collection[str]] = {
+    "work_item": ("title", "body", "url", "external_ref", "labels"),
+}
+"""What the inputs of a trigger may use."""
 
 
-def template_problems(source: str, inputs: Collection[str]) -> list[str]:
+def template_problems(source: str, known: Mapping[str, Collection[str]]) -> list[str]:
     """Find what would only fail once an agent is about to start, such as a misspelled field."""
     environment = _environment()
     try:
@@ -64,7 +70,7 @@ def template_problems(source: str, inputs: Collection[str]) -> list[str]:
         tree = environment.parse(source)
     except TemplateSyntaxError as error:
         return [f"line {error.lineno}: {error.message}"]
-    return list(dict.fromkeys(_problems(tree, {**CONTEXT_FIELDS, "input": inputs})))
+    return list(dict.fromkeys(_problems(tree, known)))
 
 
 def _problems(tree: nodes.Template, known: Mapping[str, Collection[str]]) -> Iterator[str]:
@@ -92,8 +98,13 @@ def _problems(tree: nodes.Template, known: Mapping[str, Collection[str]]) -> Ite
             yield f"line {node.lineno}: {node.name} can only be used as {node.name}.<field>"
 
 
-def render(body: str, context: Mapping[str, Mapping[str, object]]) -> str:
-    """Render once, so template syntax inside a value stays plain text."""
+def render(
+    body: str, context: Mapping[str, Mapping[str, object]], subject: str = "the prompt"
+) -> str:
+    """Render once, so template syntax inside a value stays plain text.
+
+    `subject` names the template in errors.
+    """
     # A namespace, unlike a dict, has no methods that a field such as `items` could collide with.
     variables = {name: SimpleNamespace(**fields) for name, fields in context.items()}
     try:
@@ -101,13 +112,13 @@ def render(body: str, context: Mapping[str, Mapping[str, object]]) -> str:
     except UndefinedError as error:
         raise MandorError(
             ErrorCode.PROMPT_CONTEXT_INCOMPLETE,
-            f"the prompt uses a value that was not given: {error.message}",
+            f"{subject} uses a value that was not given: {error.message}",
         ) from error
     except Exception as error:
         # A template can raise anything, and the text of the error may quote an input.
         raise MandorError(
             ErrorCode.PROMPT_TEMPLATE_INVALID,
-            f"the prompt cannot be rendered with these inputs: {type(error).__name__}",
+            f"{subject} cannot be rendered with these inputs: {type(error).__name__}",
         ) from error
 
 

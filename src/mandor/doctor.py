@@ -2,8 +2,9 @@
 
 import os
 import shutil
+import socket
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +31,9 @@ class DoctorReport:
 
 
 def diagnose(
-    config: LoadedConfig | MandorError, engines: Mapping[str, WorkflowEngine]
+    config: LoadedConfig | MandorError,
+    engines: Mapping[str, WorkflowEngine],
+    event_types: Collection[str],
 ) -> DoctorReport:
     """Run every check. Those that need the configuration are skipped when it is broken."""
     git = _check_git()
@@ -48,7 +51,7 @@ def diagnose(
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            *_check_definitions(config, engines),
+            *_check_definitions(config, engines, event_types),
             *_check_database(config),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
@@ -59,16 +62,19 @@ def diagnose(
 
 
 def _check_definitions(
-    config: LoadedConfig, engines: Mapping[str, WorkflowEngine]
+    config: LoadedConfig, engines: Mapping[str, WorkflowEngine], event_types: Collection[str]
 ) -> Iterator[CheckResult]:
     folder = config.definitions_path
     try:
-        definitions = load_definitions(folder, config.settings.defaults.workflow_engine, engines)
+        definitions = load_definitions(
+            folder, config.settings.defaults.workflow_engine, engines, event_types
+        )
     except MandorError as error:
         yield CheckResult("definitions", CheckStatus.FAIL, error.message)
         return
     yield CheckResult("definitions", CheckStatus.OK, str(folder))
     yield from _check_commands(definitions)
+    yield from _check_triggers(config, definitions)
     for name in sorted({rule.engine for rule in definitions.workflows.values()}):
         if result := engines[name].check():
             yield result
@@ -88,6 +94,40 @@ def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
                 CheckStatus.WARN,
                 f"command {command} was not found; install it or correct the profile",
             )
+
+
+def _check_triggers(config: LoadedConfig, definitions: Definitions) -> Iterator[CheckResult]:
+    """Find what would let a label have no effect. The label itself never shows a problem."""
+    waiting = [rule for rule in definitions.workflows.values() if rule.trigger]
+    if waiting:
+        yield _check_server(config.settings.server.host, config.settings.server.port)
+    for rule in waiting:
+        provider = rule.trigger.event.partition(".")[0] if rule.trigger else None
+        for project in config.projects:
+            if provider not in [repository.provider for repository in project.repositories]:
+                continue
+            holders = [member.agent for member in project.memberships if member.role == rule.role]
+            if len(holders) != 1:
+                found = f"{', '.join(holders)} have" if holders else "no agent has"
+                yield CheckResult(
+                    f"trigger of {rule.name}",
+                    CheckStatus.WARN,
+                    f"starts nothing in project {project.name}, because {found} role {rule.role} "
+                    "there; give the role to exactly one agent",
+                )
+
+
+def _check_server(host: str, port: int) -> CheckResult:
+    try:
+        socket.create_connection((host, port), timeout=1).close()
+    except OSError:
+        return CheckResult(
+            "server",
+            CheckStatus.WARN,
+            f"nothing answers on {host}, port {port}, so no event can start a workflow; "
+            "run `mandor server run`",
+        )
+    return CheckResult("server", CheckStatus.OK, f"answers on {host}, port {port}")
 
 
 def _check_worker(data_path: Path) -> CheckResult:

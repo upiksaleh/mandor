@@ -2,6 +2,7 @@
 
 from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.event_source import EventSource, IncomingEvent, WorkItemContent
 from mandor.sdk.plugin import API_VERSION, Plugin, PluginContext
 from mandor.sdk.publisher import Published, Publisher
 from mandor.sdk.repository import RepositorySpec
@@ -32,8 +33,10 @@ __all__ = [
     "EngineJob",
     "EngineWorkflow",
     "ErrorCode",
+    "EventSource",
     "Gate",
     "Halted",
+    "IncomingEvent",
     "MandorError",
     "OnStart",
     "Plugin",
@@ -45,6 +48,7 @@ __all__ = [
     "RunReport",
     "RunRequest",
     "Runner",
+    "WorkItemContent",
     "WorkflowEngine",
     "WorkflowStep",
     "Worktree",

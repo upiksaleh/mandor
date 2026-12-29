@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from mandor.storage.agents import SqlAgentRepository
 from mandor.storage.approvals import SqlApprovalRepository
 from mandor.storage.audit import SqlAuditLog
+from mandor.storage.events import SqlEventRepository, SqlWorkItemRepository
 from mandor.storage.operations import (
     SqlIdempotencyKeys,
     SqlOperationRepository,
@@ -21,11 +22,13 @@ class SqlUnitOfWork:
         self.agents = SqlAgentRepository(self._session)
         self.approvals = SqlApprovalRepository(self._session)
         self.audit = SqlAuditLog(self._session)
+        self.events = SqlEventRepository(self._session)
         self.idempotency = SqlIdempotencyKeys(self._session)
         self.operations = SqlOperationRepository(self._session)
         self.projects = SqlProjectRepository(self._session)
         self.runs = SqlRunRepository(self._session)
         self.snapshots = SqlSnapshotRepository(self._session)
+        self.work_items = SqlWorkItemRepository(self._session)
 
     async def __aenter__(self) -> Self:
         return self

@@ -1,7 +1,14 @@
 import pytest
 
-from mandor.core.workflows.prompts import render, template_problems
+from mandor.core.workflows.prompts import (
+    CONTEXT_FIELDS,
+    WORK_ITEM_FIELDS,
+    render,
+    template_problems,
+)
 from mandor.sdk.errors import ErrorCode, MandorError
+
+KNOWN = {**CONTEXT_FIELDS, "input": ["task"]}
 
 
 @pytest.mark.parametrize(
@@ -13,7 +20,7 @@ from mandor.sdk.errors import ErrorCode, MandorError
     ],
 )
 def test_known_fields_are_accepted(source: str) -> None:
-    assert template_problems(source, ["task"]) == []
+    assert template_problems(source, KNOWN) == []
 
 
 @pytest.mark.parametrize(
@@ -35,8 +42,17 @@ def test_known_fields_are_accepted(source: str) -> None:
     ],
 )
 def test_mistake_is_found_without_rendering(source: str, problem: str) -> None:
-    [found] = template_problems(source, ["task"])
+    [found] = template_problems(source, KNOWN)
     assert found.startswith(problem)
+
+
+def test_trigger_only_knows_the_work_item() -> None:
+    source = "{{ work_item.title }} {{ work_item.labels | join(', ') }}"
+    assert template_problems(source, WORK_ITEM_FIELDS) == []
+    [found] = template_problems("{{ work_item.titel }}", WORK_ITEM_FIELDS)
+    assert found == "line 1: unknown variable work_item.titel"
+    [found] = template_problems("{{ project.name }}", WORK_ITEM_FIELDS)
+    assert found == "unknown variable project"
 
 
 def test_value_is_inserted_as_plain_text() -> None:

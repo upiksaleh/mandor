@@ -2,10 +2,11 @@ import asyncio
 import os
 import pwd
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mandor.config.definitions import load_definitions
 from mandor.config.loader import LoadedConfig, load_config
@@ -16,6 +17,7 @@ from mandor.core.agents.service import AgentService
 from mandor.core.approvals.service import ApprovalService
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock, SystemClock
+from mandor.core.events.service import EventService
 from mandor.core.ids import IdGenerator, IdPrefix, RandomIdGenerator
 from mandor.core.operations.control import OperationControl
 from mandor.core.operations.publish import OperationPublish
@@ -23,10 +25,11 @@ from mandor.core.operations.queries import OperationQueries
 from mandor.core.operations.start import OperationStart
 from mandor.core.projects.service import ProjectService
 from mandor.core.unit_of_work import UnitOfWorkFactory
-from mandor.core.workflows.model import Definitions
+from mandor.core.workflows.model import DefinitionLoader, Definitions
 from mandor.doctor import DoctorReport, diagnose
 from mandor.log import open_log
 from mandor.registry import Extensions, LoadedPlugin, extensions, load_plugins
+from mandor.sdk.check import CheckStatus
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.plugin import PluginContext
 from mandor.storage.database import open_engine
@@ -35,6 +38,9 @@ from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import OperationLeases
 from mandor.worker.lock import hold_worker_lock
 from mandor.worker.loop import Worker
+
+if TYPE_CHECKING:
+    from mandor.server.http import HttpServer
 
 
 def current_os_user() -> str:
@@ -57,6 +63,7 @@ class Application:
 
     agents: AgentService
     approvals: ApprovalService
+    events: EventService
     operation_control: OperationControl
     operation_publish: OperationPublish
     operation_start: OperationStart
@@ -94,10 +101,10 @@ class Container:
     def diagnose(self) -> DoctorReport:
         try:
             config = self.load_config()
-            engines = _extensions(config).workflow_engines
+            found = _extensions(config)
         except MandorError as error:
-            return diagnose(error, {})
-        return diagnose(config, engines)
+            return diagnose(error, {}, ())
+        return diagnose(config, found.workflow_engines, _event_types(found))
 
     def load_plugins(self) -> tuple[LoadedPlugin, ...]:
         return load_plugins(self.load_config().enabled_plugins)
@@ -115,16 +122,12 @@ class Container:
             yield Application(
                 agents=AgentService(*parts),
                 approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
+                events=self._events(config, unit_of_work),
                 operation_control=OperationControl(*parts),
                 operation_publish=OperationPublish(
                     unit_of_work, runner, found.publishers[_PUBLISHER], self.clock, self.ids
                 ),
-                operation_start=OperationStart(
-                    unit_of_work,
-                    lambda: asyncio.to_thread(_load_definitions, config),
-                    self.clock,
-                    self.ids,
-                ),
+                operation_start=self._operation_start(config, unit_of_work),
                 operations=operations,
                 projects=ProjectService(*parts),
             )
@@ -143,7 +146,35 @@ class Container:
                     requester=self.caller.requester,
                     runner=runner.name,
                 )
-                yield Worker(leases, runner, found.workflow_engines, open_log())
+                events = self._events(config, unit_of_work)
+                yield Worker(leases, events.dispatch, runner, found.workflow_engines, open_log())
+
+    @asynccontextmanager
+    async def server(self) -> AsyncGenerator["HttpServer"]:
+        """Listen for as long as the server is used."""
+        # Imported here, because this alone takes longer than most commands.
+        from mandor.server.http import HttpServer, create_app, listen
+
+        async with self._database() as (config, unit_of_work):
+            sources = _extensions(config).event_sources
+            for source in sources.values():
+                found = source.check()
+                if found.status is CheckStatus.FAIL:
+                    raise MandorError(ErrorCode.CONFIG_INVALID, found.message)
+            log = open_log()
+            events = self._events(config, unit_of_work)
+            settings = config.settings.server
+            with closing(listen(settings.host, settings.port)) as listener:
+                yield HttpServer(create_app(events, sources, self.ids, log), listener, log)
+
+    def _operation_start(
+        self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory
+    ) -> OperationStart:
+        return OperationStart(unit_of_work, _loader(config), self.clock, self.ids)
+
+    def _events(self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory) -> EventService:
+        start = self._operation_start(config, unit_of_work)
+        return EventService(unit_of_work, start, _loader(config), self.clock, self.ids)
 
     @asynccontextmanager
     async def _database(self) -> AsyncGenerator[tuple[LoadedConfig, UnitOfWorkFactory]]:
@@ -168,8 +199,19 @@ def _extensions(config: LoadedConfig) -> Extensions:
     return extensions(load_plugins(config.enabled_plugins), context)
 
 
+def _event_types(found: Extensions) -> set[str]:
+    return {name for source in found.event_sources.values() for name in source.event_types}
+
+
+def _loader(config: LoadedConfig) -> DefinitionLoader:
+    return lambda: asyncio.to_thread(_load_definitions, config)
+
+
 def _load_definitions(config: LoadedConfig) -> Definitions:
-    engines = _extensions(config).workflow_engines
+    found = _extensions(config)
     return load_definitions(
-        config.definitions_path, config.settings.defaults.workflow_engine, engines
+        config.definitions_path,
+        config.settings.defaults.workflow_engine,
+        found.workflow_engines,
+        _event_types(found),
     )

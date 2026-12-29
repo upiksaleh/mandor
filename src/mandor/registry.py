@@ -7,6 +7,7 @@ from importlib.metadata import EntryPoint, entry_points
 from mandor.sdk import (
     API_VERSION,
     ErrorCode,
+    EventSource,
     MandorError,
     Plugin,
     PluginContext,
@@ -16,7 +17,7 @@ from mandor.sdk import (
 )
 
 GROUP = "mandor.plugins"
-BUILT_IN = ("builtin", "local_runner", "push_branch", "speckit")
+BUILT_IN = ("builtin", "github", "local_runner", "push_branch", "speckit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class Extensions:
     workflow_engines: Mapping[str, WorkflowEngine]
     runners: Mapping[str, Runner]
     publishers: Mapping[str, Publisher]
+    event_sources: Mapping[str, EventSource]
 
 
 def extensions(plugins: Iterable[LoadedPlugin], context: PluginContext) -> Extensions:
@@ -42,6 +44,7 @@ def extensions(plugins: Iterable[LoadedPlugin], context: PluginContext) -> Exten
         _provided(((p.name, p.plugin.workflow_engines) for p in plugins), context),
         _provided(((p.name, p.plugin.runners) for p in plugins), context),
         _provided(((p.name, p.plugin.publishers) for p in plugins), context),
+        _provided(((p.name, p.plugin.event_sources) for p in plugins), context),
     )
 
 

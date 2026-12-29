@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mandor.sdk.event_source import EventSource
 from mandor.sdk.publisher import Publisher
 from mandor.sdk.runner import Runner
 from mandor.sdk.workflow_engine import WorkflowEngine
@@ -36,4 +37,7 @@ class Plugin:
     )
     publishers: Mapping[str, Callable[[PluginContext], Publisher]] = field(
         default_factory=dict[str, Callable[[PluginContext], Publisher]]
+    )
+    event_sources: Mapping[str, Callable[[PluginContext], EventSource]] = field(
+        default_factory=dict[str, Callable[[PluginContext], EventSource]]
     )

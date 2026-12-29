@@ -82,6 +82,10 @@ class ContractRunner(LocalRunner):
         return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
 
+async def _no_events() -> None:
+    return None
+
+
 def _invoke(config_file: Path, *arguments: str) -> Any:
     return CliRunner().invoke(app, ["--config", str(config_file), *arguments])
 
@@ -158,7 +162,7 @@ def _work(config_file: Path) -> None:
                 _wait_for(lambda listing=listing: _run(config_file, *listing) == "no operations\n")
 
         async with asyncio.TaskGroup() as tasks:
-            worker = Worker(leases, runner, engines, open_log(), heartbeat_seconds=0.1)
+            worker = Worker(leases, _no_events, runner, engines, open_log(), heartbeat_seconds=0.1)
             tasks.create_task(worker.run(stop))
             try:
                 await asyncio.to_thread(wait_until_idle)

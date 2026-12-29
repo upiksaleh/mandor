@@ -75,7 +75,7 @@ def test_missing_folder_means_no_workflows(config_file: Path) -> None:
         (PROFILE, "env:", "env:\n  - MANDOR_X=1", "CONFIG_INVALID", "env.0"),
         (PROFILE, "env:", "env:\n  - mandor_token", "CONFIG_INVALID", "env.0"),
         (WORKFLOW, "approval: none", "approval: none\ntrigger: {event: github.issues.labeled}",
-         "WORKFLOW_INVALID", "trigger: not supported yet"),
+         "WORKFLOW_INVALID", "trigger.label"),
         ("agent-profiles/codex.yaml", "[codex, exec, --sandbox, workspace-write]", "codex exec",
          "CONFIG_INVALID", "command"),
         (PROFILE, "timeout_minutes: 60", "timeout_minutes: 0", "CONFIG_INVALID", "timeout_minutes"),
@@ -92,6 +92,60 @@ def test_mistake_is_reported_with_its_file(
     doctor = _invoke(initialized, "doctor")
     assert doctor.exit_code == 1
     assert f"fail  definitions: {path}: " in doctor.stdout
+
+
+TASK = "task: '{{ work_item.title }}'"
+
+
+def _add_trigger(config_file: Path, event: str, label: str, inputs: str) -> Path:
+    trigger = f"trigger: {{event: {event}, label: '{label}', input: {{{inputs}}}}}"
+    return _edit(config_file, WORKFLOW, "approval: none", f"approval: none\n{trigger}")
+
+
+def test_trigger_of_the_example_only_has_to_be_uncommented(initialized: Path) -> None:
+    path = initialized.parent / ".mandor" / WORKFLOW
+    head, trigger = path.read_text().split("# trigger:\n")
+    lines = [line.removeprefix("#").removeprefix(" ") for line in trigger.splitlines()]
+    path.write_text("\n".join((f"{head}trigger:", *lines, "")))
+    result = _invoke(initialized, "config", "validate")
+    assert (result.exit_code, result.stderr) == (0, "")
+    listed = _invoke(initialized, "workflow", "list").stdout
+    assert "implement: prompt implement, role developer, on label ready-dev\n" in listed
+
+
+def test_trigger_is_shown(initialized: Path) -> None:
+    _add_trigger(initialized, "github.issues.labeled", "needs:plan", TASK)
+    result = _invoke(initialized, "config", "validate")
+    assert (result.exit_code, result.stderr) == (0, "")
+    listed = _invoke(initialized, "workflow", "list").stdout
+    assert "implement: prompt implement, role developer, on label needs:plan\n" in listed
+    shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
+    assert "  trigger: github.issues.labeled, label needs:plan\n" in shown
+
+
+@pytest.mark.parametrize(
+    ("event", "label", "inputs", "reason"),
+    [
+        ("github.issues.opened", "x", TASK, "github.issues.opened is not supported; known events: "
+         "github.issues.labeled"),
+        ("github.issues.labeled", "", TASK, "trigger.label: "),
+        ("github.issues.labeled", "x", "", "trigger.input: prompt implement requires task"),
+        ("github.issues.labeled", "x", f"{TASK}, tusk: x",
+         "trigger.input.tusk: is not an input of prompt implement"),
+        ("github.issues.labeled", "x", "task: '{{ work_item.titel }}'",
+         "trigger.input.task: line 1: unknown variable work_item.titel"),
+        ("github.issues.labeled", "x", "task: '{{ input.task }}'",
+         "trigger.input.task: unknown variable input"),
+        ("github.issues.labeled", "x", "task: '{{ work_item.title'", "trigger.input.task: line 1"),
+    ],
+)  # fmt: skip
+def test_trigger_that_could_never_work_is_refused(
+    initialized: Path, event: str, label: str, inputs: str, reason: str
+) -> None:
+    path = _add_trigger(initialized, event, label, inputs)
+    result = _invoke(initialized, "config", "validate")
+    assert result.stderr.startswith(f"WORKFLOW_INVALID: {path}: ")
+    assert reason in result.stderr
 
 
 def test_misplaced_secret_is_never_shown(initialized: Path) -> None:

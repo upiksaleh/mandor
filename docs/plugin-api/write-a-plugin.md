@@ -32,6 +32,7 @@ The plugin API has version 0. Any release of mandor may change it.
    | `workflow_engines` | `WorkflowEngine` | `engine` in `.mandor/workflow-rules/*.yaml` |
    | `runners` | `Runner` | not selectable yet; mandor always uses `local` |
    | `publishers` | `Publisher` | not selectable yet; mandor always uses `push_branch` |
+   | `event_sources` | `EventSource` | `provider` of a repository in `mandor.yaml`, and the address `/webhooks/<name>` |
 
    mandor calls the class with a `PluginContext`. Import from `mandor.sdk` only: every other module can change without notice.
 
@@ -53,6 +54,7 @@ The plugin API has version 0. Any release of mandor may change it.
 ```console
 $ mandor plugin list
 builtin (mandor 0.1.0): workflow engine builtin
+github (mandor 0.1.0): event source github
 local_runner (mandor 0.1.0): runner local
 push_branch (mandor 0.1.0): publisher push_branch
 speckit (mandor 0.1.0): workflow engine speckit
@@ -64,5 +66,6 @@ mandor ships its types, so a type checker finds a method that is missing or wron
 ## Good to know
 
 - Raise `MandorError` with a code from `ErrorCode` for a failure the user should see. The message ends up in `mandor operation status`.
+- Read a secret from `PluginContext.environment`, under a name that starts with `MANDOR_`: mandor never passes such a variable on to an agent.
 - Run git through `Worktree.git`, never yourself. An agent can change the `.git` file of its worktree and make git run a program of its choice.
 - mandor refuses to start with a plugin that cannot be loaded, that was made for another API version, or that uses a name which is already taken.

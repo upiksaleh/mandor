@@ -1,4 +1,5 @@
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -147,6 +148,34 @@ def test_gaps_that_keep_work_waiting_are_warnings(installed: Path) -> None:
     assert checks["agent codex"].startswith("warn has a role but is not registered")
     assert checks["agent claude-vps"] == "ok registered"
     assert checks["agent profile claude-vps"].startswith("warn command absent-agent was not found")
+
+
+def test_reasons_for_a_label_without_effect_are_warnings(installed: Path) -> None:
+    folder = installed.parent / ".mandor"
+    (folder / "prompts").mkdir()
+    (folder / "prompts" / "plan.md").write_text("---\nversion: 1\n---\nMake a plan.\n")
+    (folder / "workflow-rules").mkdir()
+    rule = folder / "workflow-rules" / "plan.yaml"
+    rule.write_text(
+        "version: 1\nprompt: plan\nrole: developer\napproval: none\n"
+        "trigger: {event: github.issues.labeled, label: 'needs:plan'}\n"
+    )
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        installed.write_text(installed.read_text().replace("port: 8000", f"port: {port}"))
+        exit_code, checks = _doctor(installed)
+        assert exit_code == 0
+        assert checks["server"] == f"ok answers on 127.0.0.1, port {port}"
+        assert "trigger of plan" not in checks
+    installed.write_text(installed.read_text() + "      codex:\n        role: developer\n")
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 0
+    assert checks["server"].startswith(f"warn nothing answers on 127.0.0.1, port {port}")
+    assert checks["trigger of plan"].startswith(
+        "warn starts nothing in project example, because claude-vps, codex have role developer"
+    )
+    rule.write_text(rule.read_text().replace("role: developer", "role: planner"))
+    assert "because no agent has role planner" in _doctor(installed)[1]["trigger of plan"]
 
 
 @pytest.mark.parametrize(

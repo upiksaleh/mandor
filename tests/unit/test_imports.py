@@ -16,8 +16,9 @@ ALLOWED = {
     "worker": {"core", "sdk", "structlog"},
     "storage": {"core", "sdk", "alembic", "sqlalchemy"},
     "config": {"core", "sdk", "pydantic", "pydantic_settings", "sqlalchemy"},
-    "plugins": {"sdk", "yaml"},
+    "plugins": {"sdk", "pydantic", "yaml"},
     "cli": {"app", "core", "sdk", "version", "typer"},
+    "server": {"core", "sdk", "fastapi", "structlog", "uvicorn"},
 }
 
 
@@ -91,6 +92,7 @@ def test_rules_do_not_depend_on_use_cases() -> None:
         ("core", "from ..storage import tables"),
         ("sdk", "from mandor.core.ids import IdPrefix"),
         ("cli", "from mandor.storage.database import open_engine"),
+        ("server", "from mandor.storage.database import open_engine"),
         ("plugins", "from mandor.core.audit import AuditRecord"),
     ],
 )

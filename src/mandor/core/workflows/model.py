@@ -34,6 +34,18 @@ class ApprovalMode(StrEnum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Trigger:
+    """The event that starts a workflow without anybody asking for it.
+
+    `inputs` holds a template for each input of the prompt, filled in from the work item.
+    """
+
+    event: str
+    label: str
+    inputs: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WorkflowRule:
     """One prompt for the agent that holds `role` in the project.
 
@@ -49,6 +61,7 @@ class WorkflowRule:
     role: str
     approval: ApprovalMode
     engine_workflow: EngineWorkflow | None = None
+    trigger: Trigger | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

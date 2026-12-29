@@ -18,6 +18,17 @@ The folder is next to `mandor.yaml`. The file name, in lowercase letters, digits
 | `prompt` | Name of the prompt |
 | `role` | Role the agent must have in the project |
 | `approval` | `none`, or `before_run` to [wait for your approval](multi-step-workflows.md#wait-for-your-approval) |
+| `trigger` | Optional: what starts the workflow by itself, see below |
+
+#### Triggers
+
+A trigger starts the workflow [when a label is added to a GitHub issue](github-labels.md).
+
+| Key | Meaning |
+| --- | --- |
+| `event` | `github.issues.labeled`, the only one so far |
+| `label` | The label. Upper and lower case are the same |
+| `input` | A template for each input of the prompt; the required ones have to be there. It can use `work_item.title`, `work_item.body`, `work_item.url`, `work_item.external_ref` (such as `owner/app#12`), and `work_item.labels` |
 
 ### `prompts/<prompt>.md`
 

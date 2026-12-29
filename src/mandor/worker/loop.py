@@ -1,9 +1,10 @@
 import asyncio
 from asyncio import Event
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 from structlog.typing import FilteringBoundLogger
 
+from mandor.core.events.model import Event as DispatchedEvent
 from mandor.core.operations.model import OperationFailure
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.runner import Halted, ProcessIdentity, Runner, RunRequest
@@ -16,11 +17,15 @@ _IDLE_SECONDS = 2
 
 
 class Worker:
-    """Runs queued operations one at a time. Only one worker may exist per database."""
+    """Runs queued operations one at a time, and starts new ones for events meanwhile.
+
+    Only one worker may exist per database.
+    """
 
     def __init__(
         self,
         leases: OperationLeases,
+        dispatch: Callable[[], Awaitable[DispatchedEvent | None]],
         runner: Runner,
         engines: Mapping[str, WorkflowEngine],
         log: FilteringBoundLogger,
@@ -28,6 +33,7 @@ class Worker:
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
     ) -> None:
         self._leases = leases
+        self._dispatch = dispatch
         self._runner = runner
         self._engines = engines
         self._log = log
@@ -37,13 +43,42 @@ class Worker:
         """Work until `stop` is set. An agent that is running then is stopped, not awaited."""
         self._log.info("worker_started")
         await self._recover()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._dispatch_events(stop))
+            tasks.create_task(self._run_operations(stop))
+        self._log.info("worker_stopped")
+
+    async def _dispatch_events(self, stop: Event) -> None:
+        """Look at every event soon, because an agent can keep the operations waiting for hours."""
+        reported = None
+        while not stop.is_set():
+            try:
+                event = await self._dispatch()
+            except MandorError as error:
+                # Somebody is editing the workflows. The event waits until they can be read.
+                if error.message != reported:
+                    self._log.warning("event_waits", error=error.code, reason=error.message)
+                reported, event = error.message, None
+            if event is None:
+                await _is_set_within(stop, _IDLE_SECONDS)
+                continue
+            reported = None
+            outcomes = event.outcomes or ()
+            self._log.info(
+                "event_dispatched",
+                event_id=event.event_id,
+                correlation_id=event.correlation_id,
+                operations=[found.operation_id for found in outcomes if found.operation_id],
+                errors=[found.error for found in outcomes if found.error],
+            )
+
+    async def _run_operations(self, stop: Event) -> None:
         while not stop.is_set():
             claim = await self._leases.claim()
             if claim is None:
                 await _is_set_within(stop, _IDLE_SECONDS)
             else:
                 await self._run(claim, stop)
-        self._log.info("worker_stopped")
 
     async def _recover(self) -> None:
         """End what an earlier worker left behind. It is dead, or this one would not be here."""

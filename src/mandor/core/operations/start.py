@@ -40,6 +40,7 @@ class StartOperation:
     project: str | None = None
     repository: str | None = None
     agent: str | None = None
+    work_item_id: str | None = None
 
 
 class OperationStart:
@@ -116,6 +117,7 @@ class OperationStart:
                 requester=caller.requester,
                 correlation_id=caller.correlation_id,
                 created_at=now,
+                work_item_id=command.work_item_id,
             )
         )
         snapshot = _snapshot(change.operation, definitions, rule, profile, target, inputs)
