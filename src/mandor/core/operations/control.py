@@ -1,7 +1,6 @@
-from dataclasses import dataclass
-
 from mandor.core.approvals.model import ApprovalState, request_approval, settle
 from mandor.core.audit import AuditRecord
+from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.core.operations.model import (
@@ -15,45 +14,29 @@ from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.errors import ErrorCode, MandorError
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class CancelOperation:
-    operation_id: str
-    requester: str
-    correlation_id: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ResumeOperation:
-    """Queue a failed operation again, with the same snapshot and worktree."""
-
-    operation_id: str
-    requester: str
-    correlation_id: str
-
-
-class ControlOperationHandler:
+class OperationControl:
     def __init__(self, unit_of_work: UnitOfWorkFactory, clock: Clock, ids: IdGenerator) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._ids = ids
 
-    async def cancel(self, command: CancelOperation) -> Operation:
+    async def cancel(self, operation_id: str, caller: Caller) -> Operation:
         """Cancel at once. A worker that runs the operation notices later and stops the agent."""
         async with self._unit_of_work() as uow:
-            operation = await _find(uow, command.operation_id)
+            operation = await _find(uow, operation_id)
             approval = await uow.approvals.latest(operation.operation_id)
             if operation.state is OperationState.AWAITING_APPROVAL and approval:
                 await uow.approvals.save(
                     settle(approval, ApprovalState.CANCELLED, self._clock.now())
                 )
             return await self._change(
-                uow, operation, OperationState.CANCELLED, command, "cancel_operation"
+                uow, operation, OperationState.CANCELLED, "cancel_operation", caller
             )
 
-    async def resume(self, command: ResumeOperation) -> Operation:
+    async def resume(self, operation_id: str, caller: Caller) -> Operation:
         """Queue a failed operation again, or ask again when its approval expired."""
         async with self._unit_of_work() as uow:
-            operation = await _find(uow, command.operation_id)
+            operation = await _find(uow, operation_id)
             approval = await uow.approvals.latest(operation.operation_id)
             if operation.state is OperationState.AWAITING_APPROVAL and approval:
                 raise MandorError(
@@ -79,15 +62,15 @@ class ControlOperationHandler:
                         approval.gate,
                     )
                 )
-            return await self._change(uow, operation, to, command, "resume_operation")
+            return await self._change(uow, operation, to, "resume_operation", caller)
 
     async def _change(
         self,
         uow: UnitOfWork,
         operation: Operation,
         to: OperationState,
-        command: CancelOperation | ResumeOperation,
         name: str,
+        caller: Caller,
     ) -> Operation:
         now = self._clock.now()
         change = transition(operation, to, now)
@@ -96,10 +79,10 @@ class ControlOperationHandler:
             AuditRecord(
                 audit_id=self._ids.new(IdPrefix.AUDIT),
                 occurred_at=now,
-                requester=command.requester,
+                requester=caller.requester,
                 command=name,
                 result="succeeded",
-                correlation_id=command.correlation_id,
+                correlation_id=caller.correlation_id,
                 operation_id=operation.operation_id,
                 agent=operation.agent,
                 project=operation.project,

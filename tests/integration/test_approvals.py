@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.loader import load_config
-from mandor.core.approvals.service import DecideApproval, DecideApprovalHandler
+from mandor.core.caller import Caller
 from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import Operation
@@ -88,21 +89,16 @@ def _with_database[T](config_file: Path, use: Callable[[UnitOfWorkFactory], Awai
 def _decide(
     config_file: Path, approval: str, *decisions: bool, days: float = 0
 ) -> list[Operation | BaseException]:
-    async def use(unit_of_work: UnitOfWorkFactory) -> list[Operation | BaseException]:
-        handler = DecideApprovalHandler(unit_of_work, LaterClock(days), RandomIdGenerator())
-        commands = [
-            DecideApproval(
-                approval_id=approval,
-                approve=approve,
-                channel="cli",
-                requester="tester",
-                correlation_id="cor_1",
-            )
-            for approve in decisions
-        ]
-        return await asyncio.gather(*map(handler.handle, commands), return_exceptions=True)
+    async def run() -> list[Operation | BaseException]:
+        container = Container(config_file)
+        container.clock = LaterClock(days)
+        async with container.application() as application:
+            decide = partial(application.approvals.decide, approval, channel="cli")
+            caller = Caller("tester", "cor_1")
+            pending = [decide(approve, caller) for approve in decisions]
+            return await asyncio.gather(*pending, return_exceptions=True)
 
-    return _with_database(config_file, use)
+    return asyncio.run(run())
 
 
 def _claim(config_file: Path, days: float = 0) -> bool:

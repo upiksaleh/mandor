@@ -7,7 +7,7 @@ import typer
 
 from mandor.cli.context import container_of
 from mandor.core.agents.model import AgentClient, AgentManifest, AgentRegistration
-from mandor.core.agents.service import AgentDetails, RegisterAgent
+from mandor.core.agents.service import AgentDetails
 
 agent_app = typer.Typer(help="Register and inspect agents.", no_args_is_help=True)
 
@@ -34,14 +34,7 @@ def register(
 
     async def run() -> AgentRegistration:
         async with container.application() as application:
-            return await application.register_agent.handle(
-                RegisterAgent(
-                    agent=agent,
-                    manifest=described,
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                )
-            )
+            return await application.agents.register(agent, described, container.caller)
 
     registration = asyncio.run(run())
     typer.echo(f"registered {agent}")

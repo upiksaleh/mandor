@@ -24,6 +24,13 @@ dependencies = [
 [project.scripts]
 mandor = "mandor.cli.main:app"
 
+# The plugins that come with mandor are found the same way as all others.
+[project.entry-points."mandor.plugins"]
+builtin = "mandor.plugins.builtin:plugin"
+local_runner = "mandor.plugins.local_runner:plugin"
+push_branch = "mandor.plugins.push_branch:plugin"
+speckit = "mandor.plugins.speckit:plugin"
+
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12"]
 build-backend = "uv_build"
@@ -50,3 +57,4 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "BLE", "PGH", "RUF"]
 
 [tool.pyright]
 include = ["src", "tests"]
+strict = ["src"]

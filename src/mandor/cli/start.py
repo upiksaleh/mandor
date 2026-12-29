@@ -46,13 +46,11 @@ def start_operation(
         agent=agent,
         inputs=_read_inputs(inputs or [], input_files or []),
         idempotency_key=container.ids.new(IdPrefix.IDEMPOTENCY),
-        requester=container.requester,
-        correlation_id=container.correlation_id,
     )
 
     async def run() -> Operation:
         async with container.application() as application:
-            return await application.start_operation.handle(command)
+            return await application.operation_start.start(command, container.caller)
 
     typer.echo(asyncio.run(run()).operation_id)
 

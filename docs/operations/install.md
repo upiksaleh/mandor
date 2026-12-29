@@ -6,10 +6,10 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
 
 ## Steps
 
-1. Install the `mandor` command from a clone. The clone has to stay where it is, because the database migrations are read from it.
+1. Install the `mandor` command. `uv tool upgrade mandor` updates it later.
 
    ```sh
-   uv tool install --editable <path to the mandor clone>
+   uv tool install git+https://github.com/upiksaleh/mandor
    ```
 
 2. In the folder that will hold the configuration and the data, create `mandor.yaml` and an example workflow in `.mandor/`:
@@ -49,7 +49,7 @@ Next, [run an agent](first-run.md).
 
 - mandor reads the file given with `--config`, else the one named in `MANDOR_CONFIG`, else `mandor.yaml` in the current folder.
 - Relative paths in the file start at the folder of the file.
-- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects` section can only be changed in the file, because it gives agents their roles.
+- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects` and `plugins` sections can only be changed in the file, because they give agents their roles and let plugins run.
 - A project or repository you remove from the file becomes inactive. Its history stays, but its agents lose their roles.
 - Never put a token or another secret in the file.
 

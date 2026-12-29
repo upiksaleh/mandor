@@ -12,6 +12,7 @@ from mandor.cli.context import container_of
 from mandor.cli.db import db_app
 from mandor.cli.errors import ErrorReportingGroup
 from mandor.cli.operation import operation_app
+from mandor.cli.plugin import plugin_app
 from mandor.cli.project import project_app
 from mandor.cli.worker import worker_app
 from mandor.cli.workflow import workflow_app
@@ -44,6 +45,7 @@ app.add_typer(db_app, name="db")
 app.add_typer(operation_app, name="operation")
 
 
+app.add_typer(plugin_app, name="plugin")
 app.add_typer(project_app, name="project")
 
 

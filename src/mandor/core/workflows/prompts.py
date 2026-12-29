@@ -116,5 +116,5 @@ def _environment() -> SandboxedEnvironment:
     environment = SandboxedEnvironment(
         undefined=StrictUndefined, autoescape=False, keep_trailing_newline=True
     )
-    environment.globals.clear()
+    environment.globals = {}
     return environment

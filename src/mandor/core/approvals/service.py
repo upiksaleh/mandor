@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from mandor.core.approvals.model import Approval, ApprovalState, approval_not_found, settle
 from mandor.core.audit import AuditRecord
+from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.ids import IdGenerator, IdPrefix
@@ -20,33 +21,81 @@ from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.workflow_engine import Gate
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class DecideApproval:
-    """Approve or reject. `evidence` is the digest of what the approver was shown, if anything."""
-
-    approval_id: str
-    approve: bool
-    channel: str
-    requester: str
-    correlation_id: str
-    evidence: str | None = None
+@dataclass(frozen=True, slots=True)
+class PendingApproval:
+    approval: Approval
+    operation: Operation
 
 
-class DecideApprovalHandler:
-    def __init__(self, unit_of_work: UnitOfWorkFactory, clock: Clock, ids: IdGenerator) -> None:
+@dataclass(frozen=True, slots=True)
+class ApprovalReview:
+    """What an approver has to see. The lines hold text of agents, so not safe for a terminal."""
+
+    approval: Approval
+    operation: Operation
+    lines: tuple[str, ...]
+
+    @property
+    def evidence(self) -> str:
+        return digest("\n".join(self.lines).encode())
+
+
+class ApprovalService:
+    def __init__(
+        self,
+        unit_of_work: UnitOfWorkFactory,
+        operations: OperationQueries,
+        clock: Clock,
+        ids: IdGenerator,
+    ) -> None:
         self._unit_of_work = unit_of_work
+        self._operations = operations
         self._clock = clock
         self._ids = ids
 
-    async def handle(self, command: DecideApproval) -> Operation:
-        """Decide once, and move the operation on in the same transaction."""
+    async def pending(self) -> Sequence[PendingApproval]:
+        """Return the oldest first."""
         async with self._unit_of_work() as uow:
-            approval = await uow.approvals.find(command.approval_id)
+            return [
+                PendingApproval(approval, await operation_of(uow, approval))
+                for approval in await uow.approvals.pending()
+            ]
+
+    async def review(self, approval_id: str) -> ApprovalReview:
+        async with self._unit_of_work() as uow:
+            approval = await uow.approvals.find(approval_id)
             if approval is None:
-                raise approval_not_found(command.approval_id)
+                raise approval_not_found(approval_id)
+            operation = await operation_of(uow, approval)
+            snapshot = await uow.snapshots.find(operation.operation_id)
+        if snapshot is None:
+            raise LookupError(f"{operation.operation_id} waits for approval without a snapshot")
+        if approval.gate:
+            lines = await self._gate(approval.gate, operation.operation_id)
+        else:
+            lines = _start(snapshot)
+        return ApprovalReview(approval, operation, tuple(lines))
+
+    async def decide(
+        self,
+        approval_id: str,
+        approve: bool,
+        caller: Caller,
+        *,
+        channel: str,
+        evidence: str | None = None,
+    ) -> Operation:
+        """Decide once, and move the operation on in the same transaction.
+
+        `evidence` is the digest of what the approver was shown, if anything.
+        """
+        async with self._unit_of_work() as uow:
+            approval = await uow.approvals.find(approval_id)
+            if approval is None:
+                raise approval_not_found(approval_id)
             now = self._clock.now()
             if approval.state is ApprovalState.PENDING and approval.expires_at <= now:
-                await expire(uow, approval, self._clock, self._ids, command.requester)
+                await expire(uow, approval, self._clock, self._ids, caller.requester)
                 await uow.commit()
                 raise MandorError(
                     ErrorCode.APPROVAL_REQUIRED,
@@ -56,14 +105,14 @@ class DecideApprovalHandler:
                 )
             decided = settle(
                 approval,
-                ApprovalState.APPROVED if command.approve else ApprovalState.REJECTED,
+                ApprovalState.APPROVED if approve else ApprovalState.REJECTED,
                 now,
-                approver=command.requester,
-                channel=command.channel,
-                evidence=command.evidence,
+                approver=caller.requester,
+                channel=channel,
+                evidence=evidence,
             )
             await uow.approvals.save(decided)
-            to = OperationState.QUEUED if command.approve else OperationState.CANCELLED
+            to = OperationState.QUEUED if approve else OperationState.CANCELLED
             change = transition(await operation_of(uow, approval), to, now)
             await uow.operations.save(change)
             operation = change.operation
@@ -71,20 +120,33 @@ class DecideApprovalHandler:
                 AuditRecord(
                     audit_id=self._ids.new(IdPrefix.AUDIT),
                     occurred_at=now,
-                    requester=command.requester,
+                    requester=caller.requester,
                     command="decide_approval",
                     result=decided.state,
-                    correlation_id=command.correlation_id,
+                    correlation_id=caller.correlation_id,
                     operation_id=operation.operation_id,
                     agent=operation.agent,
                     project=operation.project,
                     repository=operation.repository,
-                    input_reference=command.evidence,
+                    input_reference=evidence,
                     input_summary=f"approval {approval.approval_id} {subject(approval)}",
                 )
             )
             await uow.commit()
         return operation
+
+    async def _gate(self, gate: Gate, operation_id: str) -> list[str]:
+        report = (await self._operations.status(operation_id)).report
+        lines = [f"step: {gate.step}", "message:", *_indented(gate.message)]
+        if report is None or report.changes is None:
+            return [*lines, "changes: unknown, because git cannot read the worktree"]
+        return [
+            *lines,
+            f"worktree: {report.worktree}",
+            f"commits: {report.changes.commits}",
+            f"uncommitted files: {len(report.changes.uncommitted) or 'none'}",
+            *(f"  {file}" for file in report.changes.uncommitted),
+        ]
 
 
 async def expire(
@@ -127,67 +189,6 @@ async def operation_of(uow: UnitOfWork, approval: Approval) -> Operation:
     if operation is None:
         raise LookupError(f"{approval.approval_id} belongs to an operation that is not stored")
     return operation
-
-
-@dataclass(frozen=True, slots=True)
-class PendingApproval:
-    approval: Approval
-    operation: Operation
-
-
-@dataclass(frozen=True, slots=True)
-class ApprovalReview:
-    """What an approver has to see. The lines hold text of agents, so not safe for a terminal."""
-
-    approval: Approval
-    operation: Operation
-    lines: tuple[str, ...]
-
-    @property
-    def evidence(self) -> str:
-        return digest("\n".join(self.lines).encode())
-
-
-class ApprovalQueries:
-    def __init__(self, unit_of_work: UnitOfWorkFactory, operations: OperationQueries) -> None:
-        self._unit_of_work = unit_of_work
-        self._operations = operations
-
-    async def pending(self) -> Sequence[PendingApproval]:
-        """Return the oldest first."""
-        async with self._unit_of_work() as uow:
-            return [
-                PendingApproval(approval, await operation_of(uow, approval))
-                for approval in await uow.approvals.pending()
-            ]
-
-    async def review(self, approval_id: str) -> ApprovalReview:
-        async with self._unit_of_work() as uow:
-            approval = await uow.approvals.find(approval_id)
-            if approval is None:
-                raise approval_not_found(approval_id)
-            operation = await operation_of(uow, approval)
-            snapshot = await uow.snapshots.find(operation.operation_id)
-        if snapshot is None:
-            raise LookupError(f"{operation.operation_id} waits for approval without a snapshot")
-        if approval.gate:
-            lines = await self._gate(approval.gate, operation.operation_id)
-        else:
-            lines = _start(snapshot)
-        return ApprovalReview(approval, operation, tuple(lines))
-
-    async def _gate(self, gate: Gate, operation_id: str) -> list[str]:
-        report = (await self._operations.status(operation_id)).report
-        lines = [f"step: {gate.step}", "message:", *_indented(gate.message)]
-        if report is None or report.changes is None:
-            return [*lines, "changes: unknown, because git cannot read the worktree"]
-        return [
-            *lines,
-            f"worktree: {report.worktree}",
-            f"commits: {report.changes.commits}",
-            f"uncommitted files: {len(report.changes.uncommitted) or 'none'}",
-            *(f"  {file}" for file in report.changes.uncommitted),
-        ]
 
 
 def _start(snapshot: PromptSnapshot) -> list[str]:

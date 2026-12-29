@@ -1,11 +1,13 @@
+"""How the work of an operation is divided: one prompt, or a workflow with steps."""
+
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from mandor.core.operations.model import PromptSnapshot
+from mandor.sdk.check import CheckResult
 from mandor.sdk.repository import RepositorySpec
-from mandor.sdk.runner import ProcessIdentity
+from mandor.sdk.runner import OnStart, Worktree
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -40,12 +42,20 @@ class Gate:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EngineJob:
-    """The work of one operation, in a worktree that is ready for it."""
+    """The work of one operation. All of it was fixed when the operation was started."""
 
     operation_id: str
-    snapshot: PromptSnapshot
     repository: RepositorySpec
+    worktree: Worktree
     base_commit: str
+    prompt: str
+    command: tuple[str, ...]
+    """How the profile of the agent starts it. An engine with steps may start others instead."""
+    env: tuple[str, ...]
+    timeout_seconds: float
+    workflow: str | None
+    definition: str | None
+    """Name and text of the `EngineWorkflow`, when the engine has loaded one."""
     run_id: str | None
     """The run an earlier attempt recorded, if it got that far."""
     approved_step: str | None
@@ -53,21 +63,34 @@ class EngineJob:
 
 
 class WorkflowEngine(Protocol):
-    """Does the work of an operation. Failures and `halt` are those of `Runner`."""
+    """Does the work of an operation. Failures and `halt` are those of `Worktree`."""
+
+    def load(self, workflow: str | None) -> EngineWorkflow | None:
+        """Read and check the workflow a rule names, long before it runs.
+
+        Raises `ValueError` when the rule may not name this one, and `WORKFLOW_INVALID` when
+        the workflow itself is wrong.
+        """
+        ...
+
+    def check(self) -> CheckResult | None:
+        """Tell whether this machine has what the engine needs, without changing anything."""
+        ...
 
     async def run(
         self,
         job: EngineJob,
         on_run: Callable[[str], Awaitable[None]],
-        on_start: Callable[[ProcessIdentity], Awaitable[None]],
+        on_start: OnStart,
         halt: Event,
     ) -> Gate | None:
         """Work until the end, or return the gate that needs a decision first.
 
-        `on_run` stores the ID of a run before it starts, so a later call can continue it.
+        `on_run` stores the ID of a run before it starts, so a later call can continue it. The
+        process of such a run is interrupted like with Ctrl-C when a worker died meanwhile.
         """
         ...
 
-    async def current_step(self, operation_id: str, run_id: str) -> str | None:
+    async def current_step(self, worktree: Worktree, run_id: str) -> str | None:
         """Name the step a run is at, without running anything. The name may come from an agent."""
         ...

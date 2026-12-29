@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
@@ -36,4 +36,4 @@ def parse_mapping(text: str, invalid: Callable[[str], MandorError]) -> dict[Any,
         return {}
     if not isinstance(content, dict):
         raise invalid("the top level must be a mapping")
-    return content
+    return cast(dict[Any, Any], content)

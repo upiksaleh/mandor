@@ -11,9 +11,11 @@ import mandor
 ROOT = Path(mandor.__file__).parent
 
 ALLOWED = {
+    "sdk": {"yaml"},
     "core": {"sdk", "jinja2"},
     "worker": {"core", "sdk", "structlog"},
     "storage": {"core", "sdk", "alembic", "sqlalchemy"},
+    "config": {"core", "sdk", "pydantic", "pydantic_settings", "sqlalchemy"},
     "plugins": {"sdk", "yaml"},
     "cli": {"app", "core", "sdk", "version", "typer"},
 }
@@ -53,6 +55,22 @@ def test_package_imports_only_what_it_may(package: str) -> None:
     assert found == {}
 
 
+def test_every_package_is_in_the_table() -> None:
+    packages = {path.parent.name for path in ROOT.glob("*/__init__.py")}
+    assert packages == ALLOWED.keys()
+
+
+def test_plugins_do_not_import_each_other() -> None:
+    found = {
+        str(path.relative_to(ROOT)): name
+        for path in (ROOT / "plugins").rglob("*.py")
+        for name in _imported(path.read_text(encoding="utf-8"))
+        if name.startswith("mandor.plugins.")
+        and name.split(".")[2] != path.relative_to(ROOT / "plugins").parts[0].removesuffix(".py")
+    }
+    assert found == {}
+
+
 def test_rules_do_not_depend_on_use_cases() -> None:
     found = {
         str(path.relative_to(ROOT)): name
@@ -71,6 +89,7 @@ def test_rules_do_not_depend_on_use_cases() -> None:
         ("core", "from mandor import storage"),
         ("core", "def f():\n    import typer"),
         ("core", "from ..storage import tables"),
+        ("sdk", "from mandor.core.ids import IdPrefix"),
         ("cli", "from mandor.storage.database import open_engine"),
         ("plugins", "from mandor.core.audit import AuditRecord"),
     ],

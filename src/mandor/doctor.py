@@ -3,15 +3,16 @@
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from mandor.config.definitions import load_definitions
 from mandor.config.loader import LoadedConfig
 from mandor.core.workflows.model import Definitions
-from mandor.plugins.speckit import definition as speckit
+from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.errors import MandorError
-from mandor.sdk.plugin import CheckResult, CheckStatus, DoctorReport
+from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.storage.database import FILE_MODE
 from mandor.storage.schema import MIGRATE_HINT, read_agent_names, require_current_schema
 from mandor.worker.lock import is_worker_alive
@@ -19,7 +20,18 @@ from mandor.worker.lock import is_worker_alive
 _TIMEOUT_SECONDS = 10
 
 
-def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
+@dataclass(frozen=True, slots=True)
+class DoctorReport:
+    results: tuple[CheckResult, ...]
+
+    @property
+    def healthy(self) -> bool:
+        return all(result.status is not CheckStatus.FAIL for result in self.results)
+
+
+def diagnose(
+    config: LoadedConfig | MandorError, engines: Mapping[str, WorkflowEngine]
+) -> DoctorReport:
     """Run every check. Those that need the configuration are skipped when it is broken."""
     git = _check_git()
     if isinstance(config, MandorError):
@@ -36,7 +48,7 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            *_check_definitions(config),
+            *_check_definitions(config, engines),
             *_check_database(config),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
@@ -46,17 +58,20 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
     )
 
 
-def _check_definitions(config: LoadedConfig) -> Iterator[CheckResult]:
+def _check_definitions(
+    config: LoadedConfig, engines: Mapping[str, WorkflowEngine]
+) -> Iterator[CheckResult]:
     folder = config.definitions_path
     try:
-        definitions = load_definitions(folder, config.settings.defaults.workflow_engine)
+        definitions = load_definitions(folder, config.settings.defaults.workflow_engine, engines)
     except MandorError as error:
         yield CheckResult("definitions", CheckStatus.FAIL, error.message)
         return
     yield CheckResult("definitions", CheckStatus.OK, str(folder))
     yield from _check_commands(definitions)
-    if any(rule.engine_workflow for rule in definitions.workflows.values()):
-        yield _check_speckit()
+    for name in sorted({rule.engine for rule in definitions.workflows.values()}):
+        if result := engines[name].check():
+            yield result
 
 
 def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
@@ -73,17 +88,6 @@ def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
                 CheckStatus.WARN,
                 f"command {command} was not found; install it or correct the profile",
             )
-
-
-def _check_speckit() -> CheckResult:
-    try:
-        output = _output("specify", "--version")
-        speckit.check_version(output)
-    except MandorError as error:
-        return CheckResult("spec kit", CheckStatus.WARN, error.message)
-    except (OSError, subprocess.SubprocessError):
-        return CheckResult("spec kit", CheckStatus.WARN, speckit.MISSING)
-    return CheckResult("spec kit", CheckStatus.OK, output)
 
 
 def _check_worker(data_path: Path) -> CheckResult:

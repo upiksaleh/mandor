@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,9 +18,8 @@ from mandor.core.workflows.model import (
     WorkflowRule,
 )
 from mandor.core.workflows.prompts import template_problems
-from mandor.plugins.speckit import definition as speckit
 from mandor.sdk.errors import ErrorCode, MandorError
-from mandor.sdk.workflow_engine import EngineWorkflow
+from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.sdk.yaml_mapping import parse_mapping
 
 _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -76,17 +75,16 @@ class _File:
     invalid: Callable[[str], MandorError]
 
 
-def load_definitions(folder: Path, default_engine: str) -> Definitions:
-    """Read and check every file, so a mistake shows before an agent runs.
-
-    Workflows of Spec Kit are read from `.specify/` next to the folder.
-    """
+def load_definitions(
+    folder: Path, default_engine: str, engines: Mapping[str, WorkflowEngine]
+) -> Definitions:
+    """Read and check every file, so a mistake shows before an agent runs."""
     prompts = {
         file.name: _prompt(file)
         for file in _files(folder / "prompts", ".md", ErrorCode.PROMPT_TEMPLATE_INVALID)
     }
     workflows = {
-        file.name: _workflow(file, default_engine, prompts, folder.parent / ".specify")
+        file.name: _workflow(file, default_engine, prompts, engines)
         for file in _files(folder / "workflow-rules", ".yaml", ErrorCode.WORKFLOW_INVALID)
     }
     profiles = {
@@ -145,21 +143,25 @@ def _prompt(file: _File) -> PromptTemplate:
 
 
 def _workflow(
-    file: _File, default_engine: str, prompts: dict[str, PromptTemplate], speckit_folder: Path
+    file: _File,
+    default_engine: str,
+    prompts: Mapping[str, PromptTemplate],
+    engines: Mapping[str, WorkflowEngine],
 ) -> WorkflowRule:
     entry = _validated(WorkflowEntry, parse_mapping(file.text, file.invalid), file)
     engine = entry.engine or default_engine
     problems: list[str] = []
-    if engine not in ("builtin", "speckit"):
+    engine_workflow = None
+    if engine not in engines:
         problems.append(f"engine: {engine} is not supported")
-    if engine == "builtin" and entry.workflow is not None:
-        problems.append("workflow: not used by engine builtin")
-    if engine == "speckit" and not _NAME.fullmatch(entry.workflow or ""):
-        problems.append("workflow: engine speckit needs the ID of a workflow in .specify/workflows")
     if entry.trigger is not None:
         problems.append("trigger: not supported yet")
     if entry.prompt not in prompts:
         problems.append(f"prompt: there is no prompts/{entry.prompt}.md")
+    try:
+        engine_workflow = engines[engine].load(entry.workflow) if engine in engines else None
+    except ValueError as error:
+        problems.append(f"workflow: {error}")
     if problems:
         raise _invalid_entry(file, problems)
     return WorkflowRule(
@@ -170,30 +172,7 @@ def _workflow(
         prompt=entry.prompt,
         role=entry.role,
         approval=entry.approval,
-        engine_workflow=_speckit_workflow(speckit_folder, entry.workflow or "")
-        if engine == "speckit"
-        else None,
-    )
-
-
-def _speckit_workflow(folder: Path, name: str) -> EngineWorkflow:
-    path = folder / "workflows" / name / "workflow.yml"
-
-    def invalid(reason: str) -> MandorError:
-        return MandorError(
-            ErrorCode.WORKFLOW_INVALID, f"{path}: {reason}", details={"file": str(path)}
-        )
-
-    file = _read(path, name, invalid)
-    content = parse_mapping(file.text, invalid)
-    problems = speckit.problems_of(content)
-    if problems:
-        raise _invalid_entry(file, problems)
-    return EngineWorkflow(
-        name=name,
-        definition=file.text,
-        steps=tuple(speckit.steps_of(content)),
-        warnings=tuple(f"{path}: {warning}" for warning in speckit.warnings_of(content)),
+        engine_workflow=engine_workflow,
     )
 
 

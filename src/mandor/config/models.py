@@ -39,10 +39,6 @@ class DefaultsSettings(Section):
     reasoning_effort: Text = "medium"
 
 
-class PluginsSettings(Section):
-    enabled: tuple[Text, ...] = ()
-
-
 class RunnerSettings(Section):
     run_as: Text | None = None
 
@@ -68,7 +64,6 @@ class Settings(BaseSettings):
     server: ServerSettings = ServerSettings()
     storage: StorageSettings = StorageSettings()
     defaults: DefaultsSettings = DefaultsSettings()
-    plugins: PluginsSettings = PluginsSettings()
     runner: RunnerSettings = RunnerSettings()
 
 
@@ -90,10 +85,15 @@ class ProjectEntry(Section):
     agents: dict[Text, AgentEntry] = {}
 
 
+class PluginsEntry(Section):
+    enabled: tuple[Text, ...] = ()
+
+
 class Declarations(Section):
     """Entries that grant access. They come from the file only, never from the environment."""
 
     version: Literal[1]
+    plugins: PluginsEntry = PluginsEntry()
     projects: dict[Text, ProjectEntry] = {}
 
 

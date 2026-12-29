@@ -62,28 +62,6 @@ class GitClone:
         )
         return Changes(commits=int(commits), uncommitted=tuple(status.splitlines()))
 
-    async def exclude(self, pattern: str) -> None:
-        """Hide untracked files from git, in the clone and all its worktrees."""
-        file = Path(await self._common_folder()) / "info" / "exclude"
-        try:
-            await asyncio.to_thread(_add_line, file, pattern)
-        except OSError as error:
-            raise self._failed(f"cannot write {file}: {error.strerror}") from error
-
-    async def tracked(self, path: Path, folder: str) -> set[str]:
-        """Return the tracked files of a folder, relative to the worktree."""
-        files = await self._git(*await self._in(path), "ls-files", "-z", "--", folder)
-        return set(files.split("\0")) - {""}
-
-    async def differs(self, path: Path, commit: str, folder: str) -> bool:
-        """Tell whether tracked files of a folder are not as they were in a commit."""
-        options = ("diff", "--name-only", "--no-ext-diff", commit)
-        return bool(await self._git(*await self._in(path), *options, "--", folder))
-
-    async def clean(self, path: Path, folder: str) -> None:
-        """Remove everything git does not track from a folder of a worktree."""
-        await self._git(*await self._in(path), "clean", "-ffdxq", "--", folder)
-
     async def run_in(self, path: Path, *arguments: str) -> tuple[int, str, str]:
         """Run git in a worktree and return its exit code, output, and errors."""
         return await self._run("-C", str(path), *await self._in(path), *arguments)
@@ -162,15 +140,6 @@ class GitClone:
 
 def without_credentials(text: str) -> str:
     return _CREDENTIALS.sub("***@", text)
-
-
-def _add_line(file: Path, line: str) -> None:
-    text = file.read_text(encoding="utf-8", errors="surrogateescape") if file.exists() else ""
-    if line in text.splitlines():
-        return
-    file.parent.mkdir(exist_ok=True)
-    with file.open("a", encoding="utf-8") as stream:
-        stream.write(f"{line}\n" if text.endswith("\n") or not text else f"\n{line}\n")
 
 
 def _discard(folder: Path) -> None:

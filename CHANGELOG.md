@@ -6,6 +6,8 @@
 
 - Run `mandor db migrate` to add the tables for agents, operations, their runs, and approvals.
 - An agent profile whose `env` names a `MANDOR_` variable is refused now. It was never passed on.
+- Install mandor again if you installed it from a clone with `--editable`, because the command starts in another module now: `uv tool install --editable --reinstall <path to the clone>`.
+- `plugins.enabled` names the plugins that run in addition to the built-in ones. It had no effect before, and a name that is not installed is refused now.
 
 ### Added
 
@@ -22,4 +24,6 @@
 - An operation can wait for your approval, before it starts or at a gate between two steps. `mandor approval list`, `approve`, and `reject` decide.
 - `mandor operation publish` commits the work of an operation and pushes it to `origin` as a branch of its own.
 - A repository in `mandor.yaml` can have a `setup` command that prepares each new worktree.
+- mandor can be installed without keeping a clone, because the database migrations are part of the package.
+- A package can add a workflow engine as a plugin. `mandor plugin list` shows the active ones.
 - `mandor doctor` also checks that a worker runs, that the command of each agent is installed, and that every agent with a role is registered.

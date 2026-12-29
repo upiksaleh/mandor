@@ -1,6 +1,9 @@
+"""Where the work of an operation happens: a runner, and the worktrees it prepares."""
+
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from mandor.sdk.repository import RepositorySpec
@@ -18,11 +21,13 @@ class ProcessIdentity:
     started: str
 
 
+OnStart = Callable[[ProcessIdentity], Awaitable[None]]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RunRequest:
-    """One command to run in the worktree of an operation. `label` names it in errors."""
+    """One command to run in a worktree. `label` names it in errors."""
 
-    operation_id: str
     label: str
     command: tuple[str, ...]
     env: tuple[str, ...]
@@ -49,8 +54,46 @@ class RunReport:
     """The last lines, exactly as the agent wrote them, so not safe for a terminal."""
 
 
+class Worktree(Protocol):
+    """The folder of one operation, with a branch of its own.
+
+    Failures are `RUNNER_EXECUTION_FAILED`; setting `halt` ends a call early.
+    """
+
+    @property
+    def path(self) -> Path: ...
+
+    @property
+    def branch(self) -> str: ...
+
+    async def run(self, request: RunRequest, on_start: OnStart, halt: Event) -> None:
+        """Run a command to the end. No process it started survives this call."""
+        ...
+
+    async def capture(
+        self, request: RunRequest, on_start: OnStart | None, halt: Event
+    ) -> tuple[int, str]:
+        """Return the exit code and standard output, for a command that reports in a format.
+
+        To end it early, it is interrupted like with Ctrl-C. An unknown command raises
+        `FileNotFoundError`.
+        """
+        ...
+
+    async def git(
+        self, *arguments: str, timeout_seconds: float, halt: Event | None = None
+    ) -> tuple[int, str, str]:
+        """Run git and return its exit code, output, and errors.
+
+        Always use this instead of starting git: an agent can write to the `.git` file here.
+        """
+        ...
+
+    async def changes(self, base_commit: str, *, timeout_seconds: float) -> Changes: ...
+
+
 class Runner(Protocol):
-    """Runs agents. Failures are `RUNNER_EXECUTION_FAILED`; setting `halt` ends a call early."""
+    """Runs commands for operations. Failures and `halt` are those of `Worktree`."""
 
     @property
     def name(self) -> str: ...
@@ -62,14 +105,7 @@ class Runner(Protocol):
         """
         ...
 
-    async def run(
-        self,
-        request: RunRequest,
-        on_start: Callable[[ProcessIdentity], Awaitable[None]],
-        halt: Event,
-    ) -> None:
-        """Run a command to the end. No process it started survives this call."""
-        ...
+    def worktree(self, operation_id: str, repository: RepositorySpec) -> Worktree: ...
 
     async def stop_leftover(self, process: ProcessIdentity, *, interrupt: bool) -> None:
         """Stop what an earlier worker left running. Another process is never touched.

@@ -1,7 +1,7 @@
 import fcntl
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,7 +11,7 @@ _FILE_NAME = "worker.lock"
 
 
 @contextmanager
-def hold_worker_lock(data_path: Path) -> Iterator[None]:
+def hold_worker_lock(data_path: Path) -> Generator[None]:
     """Prove that this is the only worker. The system releases the lock however it ends."""
     descriptor = os.open(data_path / _FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
     try:

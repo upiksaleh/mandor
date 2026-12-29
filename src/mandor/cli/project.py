@@ -5,7 +5,6 @@ from collections.abc import Sequence
 import typer
 
 from mandor.cli.context import container_of
-from mandor.core.agents.service import SetDefaultProject
 from mandor.core.projects.model import Project
 
 project_app = typer.Typer(help="Inspect projects and choose defaults.", no_args_is_help=True)
@@ -41,14 +40,7 @@ def set_default(ctx: typer.Context, agent: str, project: str) -> None:
 
     async def run() -> None:
         async with container.application() as application:
-            await application.set_default_project.handle(
-                SetDefaultProject(
-                    agent=agent,
-                    project=project,
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                )
-            )
+            await application.agents.set_default_project(agent, project, container.caller)
 
     asyncio.run(run())
     typer.echo(f"default project of {agent}: {project}")

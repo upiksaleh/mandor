@@ -92,6 +92,7 @@ class Worker:
 
     async def _execute(self, claim: Claim, halt: Event) -> Gate | None:
         lease, snapshot, base = claim.lease, claim.snapshot, claim.run.base_commit
+        worktree = self._runner.worktree(lease.operation_id, claim.repository)
 
         async def on_start(process: ProcessIdentity) -> None:
             await self._leases.record(lease, pid=process.pid, process_started=process.started)
@@ -104,20 +105,25 @@ class Worker:
             await self._leases.record(lease, base_commit=base)
         if claim.repository.setup and not claim.run.setup_done:
             setup = RunRequest(
-                operation_id=lease.operation_id,
                 label="setup",
                 command=claim.repository.setup,
                 env=snapshot.env,
                 stdin="",
                 timeout_seconds=SETUP_SECONDS,
             )
-            await self._runner.run(setup, on_start, halt)
+            await worktree.run(setup, on_start, halt)
             await self._leases.record(lease, setup_done=True)
         job = EngineJob(
             operation_id=lease.operation_id,
-            snapshot=snapshot,
             repository=claim.repository,
+            worktree=worktree,
             base_commit=base,
+            prompt=snapshot.prompt,
+            command=snapshot.command,
+            env=snapshot.env,
+            timeout_seconds=snapshot.timeout_minutes * 60,
+            workflow=snapshot.engine_workflow,
+            definition=snapshot.engine_definition,
             run_id=claim.run.engine_run_id,
             approved_step=claim.approved_step,
         )

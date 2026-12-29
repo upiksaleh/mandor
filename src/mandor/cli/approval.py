@@ -7,7 +7,7 @@ import typer
 
 from mandor.cli.context import container_of
 from mandor.cli.terminal import plain
-from mandor.core.approvals.service import ApprovalReview, DecideApproval, PendingApproval, subject
+from mandor.core.approvals.service import ApprovalReview, PendingApproval, subject
 from mandor.sdk.errors import ErrorCode, MandorError
 
 approval_app = typer.Typer(help="Decide what operations wait for.", no_args_is_help=True)
@@ -75,15 +75,8 @@ def _decide(
 
     async def run() -> None:
         async with container.application() as application:
-            await application.decide_approval.handle(
-                DecideApproval(
-                    approval_id=approval,
-                    approve=approve,
-                    channel="cli",
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                    evidence=evidence,
-                )
+            await application.approvals.decide(
+                approval, approve, container.caller, channel="cli", evidence=evidence
             )
 
     asyncio.run(run())

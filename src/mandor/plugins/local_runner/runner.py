@@ -3,16 +3,23 @@ import os
 import signal
 import tempfile
 from asyncio import Event
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from io import FileIO
 from pathlib import Path
 from typing import IO
 
 from mandor.plugins.local_runner import process as processes
 from mandor.plugins.local_runner.git import GitClone
-from mandor.sdk.errors import ErrorCode, MandorError
-from mandor.sdk.repository import RepositorySpec
-from mandor.sdk.runner import ProcessIdentity, RunReport, RunRequest
+from mandor.sdk import (
+    Changes,
+    ErrorCode,
+    MandorError,
+    OnStart,
+    ProcessIdentity,
+    RepositorySpec,
+    RunReport,
+    RunRequest,
+)
 
 _BASE_ENVIRONMENT = (
     "HOME",
@@ -44,39 +51,26 @@ def agent_environment(entries: tuple[str, ...], environment: Mapping[str, str]) 
     return {name: value for name, value in result.items() if not name.upper().startswith("MANDOR_")}
 
 
-class LocalRunner:
-    """Runs agents on this machine as the current user, each in a git worktree of its own."""
-
-    name = "local"
+class LocalWorktree:
+    """A git worktree on this machine. Commands in it run as the current user."""
 
     def __init__(
         self,
-        data_path: Path,
+        path: Path,
+        branch: str,
+        log: Path,
+        repository: RepositorySpec,
         environment: Mapping[str, str],
-        *,
-        grace_seconds: float = 10,
-        fetch_seconds: float = _FETCH_SECONDS,
+        grace_seconds: float,
     ) -> None:
-        self._data_path = data_path
+        self.path = path
+        self.branch = branch
+        self._log = log
+        self._repository = repository
         self._environment = environment
         self._grace_seconds = grace_seconds
-        self._fetch_seconds = fetch_seconds
 
-    async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
-        path = self.worktree(operation_id)
-        try:
-            path.parent.mkdir(mode=0o700, exist_ok=True)
-            clone = self.clone(repository, self._fetch_seconds, halt)
-            return await clone.add_worktree(path, branch_of(operation_id))
-        except OSError as error:
-            raise failed(f"cannot create the worktree {path}: {error.strerror}") from error
-
-    async def run(
-        self,
-        request: RunRequest,
-        on_start: Callable[[ProcessIdentity], Awaitable[None]],
-        halt: Event,
-    ) -> None:
+    async def run(self, request: RunRequest, on_start: OnStart, halt: Event) -> None:
         program = request.command[0]
         try:
             code = await self._run(request, on_start, halt, None)
@@ -86,42 +80,45 @@ class LocalRunner:
             how = f"exit code {code}" if code > 0 else f"signal {-code}"
             raise failed(f"{request.label} {program} ended with {how}")
 
-    async def run_captured(
-        self,
-        request: RunRequest,
-        on_start: Callable[[ProcessIdentity], Awaitable[None]] | None,
-        halt: Event,
+    async def capture(
+        self, request: RunRequest, on_start: OnStart | None, halt: Event
     ) -> tuple[int, str]:
-        """Return the exit code and standard output, for a command that reports in a format.
-
-        The log only gets the errors. To end the command early, it is interrupted like with
-        Ctrl-C. An unknown command raises `FileNotFoundError`.
-        """
         with tempfile.TemporaryFile() as output:
             code = await self._run(request, on_start, halt, output)
             output.seek(0)
             return code, output.read().decode(errors="replace")
 
+    async def git(
+        self, *arguments: str, timeout_seconds: float, halt: Event | None = None
+    ) -> tuple[int, str, str]:
+        clone = GitClone(self._repository, self._environment, timeout_seconds, halt or Event())
+        if arguments[0] in ("fetch", "push"):
+            await clone.use_ssh_without_questions()
+        return await clone.run_in(self.path, *arguments)
+
+    async def changes(self, base_commit: str, *, timeout_seconds: float) -> Changes:
+        clone = GitClone(self._repository, self._environment, timeout_seconds, Event())
+        return await clone.changes(self.path, base_commit)
+
     async def _run(
         self,
         request: RunRequest,
-        on_start: Callable[[ProcessIdentity], Awaitable[None]] | None,
+        on_start: OnStart | None,
         halt: Event,
         output: IO[bytes] | None,
     ) -> int:
         program = request.command[0]
-        worktree = self.worktree(request.operation_id)
-        if not worktree.is_dir():
-            raise failed(f"the worktree {worktree} is gone; start a new operation")
+        if not self.path.is_dir():
+            raise failed(f"the worktree {self.path} is gone; start a new operation")
         try:
             # Files instead of pipes: a large output cannot block, and needs no memory here.
-            with tempfile.TemporaryFile() as stdin, self._open_log(request.operation_id) as log:
+            with tempfile.TemporaryFile() as stdin, _open_log(self._log) as log:
                 log.write(f"[mandor] {request.label}: {program}\n".encode())
                 stdin.write(request.stdin.encode())
                 stdin.seek(0)
                 return await processes.run_process(
                     request.command,
-                    cwd=worktree,
+                    cwd=self.path,
                     env=agent_environment(request.env, self._environment),
                     stdin=stdin,
                     stdout=output or log,
@@ -143,44 +140,73 @@ class LocalRunner:
                 reason = "the prompt is too long to be passed as an argument"
             raise failed(f"cannot run {request.label} {program}: {reason}") from error
 
+
+class LocalRunner:
+    """Runs agents on this machine, each in a git worktree of its own."""
+
+    name = "local"
+
+    def __init__(
+        self,
+        data_path: Path,
+        environment: Mapping[str, str],
+        *,
+        grace_seconds: float = 10,
+        fetch_seconds: float = _FETCH_SECONDS,
+    ) -> None:
+        self._data_path = data_path
+        self._environment = environment
+        self._grace_seconds = grace_seconds
+        self._fetch_seconds = fetch_seconds
+
+    async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
+        worktree = self.worktree(operation_id, repository)
+        try:
+            worktree.path.parent.mkdir(mode=0o700, exist_ok=True)
+            clone = GitClone(repository, self._environment, self._fetch_seconds, halt)
+            return await clone.add_worktree(worktree.path, worktree.branch)
+        except OSError as error:
+            raise failed(f"cannot create the worktree {worktree.path}: {error.strerror}") from error
+
+    def worktree(self, operation_id: str, repository: RepositorySpec) -> LocalWorktree:
+        return LocalWorktree(
+            self._data_path / "worktrees" / operation_id,
+            f"mandor/{operation_id}",
+            self._log(operation_id),
+            repository,
+            self._environment,
+            self._grace_seconds,
+        )
+
     async def stop_leftover(self, process: ProcessIdentity, *, interrupt: bool) -> None:
         stop_signal = signal.SIGINT if interrupt else signal.SIGTERM
         await processes.stop_leftover(process, stop_signal, self._grace_seconds)
 
-    def clone(self, repository: RepositorySpec, seconds: float, halt: Event) -> GitClone:
-        return GitClone(repository, self._environment, seconds, halt)
-
     async def report(
         self, operation_id: str, repository: RepositorySpec, base_commit: str
     ) -> RunReport:
-        path = self.worktree(operation_id)
+        worktree, log = self.worktree(operation_id, repository), self._log(operation_id)
+        changes = None
         try:
-            clone = self.clone(repository, _REPORT_SECONDS, Event())
-            changes = await clone.changes(path, base_commit) if path.is_dir() else None
+            if worktree.path.is_dir():
+                changes = await worktree.changes(base_commit, timeout_seconds=_REPORT_SECONDS)
         except MandorError:
-            changes = None
+            pass
         return RunReport(
-            worktree=str(path),
-            branch=branch_of(operation_id),
-            log=str(self._log(operation_id)),
+            worktree=str(worktree.path),
+            branch=worktree.branch,
+            log=str(log),
             changes=changes,
-            output=_tail(self._log(operation_id)),
+            output=_tail(log),
         )
-
-    def worktree(self, operation_id: str) -> Path:
-        return self._data_path / "worktrees" / operation_id
 
     def _log(self, operation_id: str) -> Path:
         return self._data_path / "logs" / f"{operation_id}.log"
 
-    def _open_log(self, operation_id: str) -> FileIO:
-        path = self._log(operation_id)
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        return FileIO(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
 
-
-def branch_of(operation_id: str) -> str:
-    return f"mandor/{operation_id}"
+def _open_log(path: Path) -> FileIO:
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    return FileIO(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
 
 
 def _tail(path: Path) -> tuple[str, ...]:

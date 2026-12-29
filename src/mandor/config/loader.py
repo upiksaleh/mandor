@@ -20,6 +20,8 @@ class LoadedConfig:
     path: Path
     settings: Settings
     database_path: Path
+    enabled_plugins: tuple[str, ...]
+    """Those that run in addition to the built-in ones."""
     projects: tuple[ProjectDeclaration, ...]
 
     @property
@@ -65,6 +67,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
         path=path,
         settings=settings,
         database_path=path.parent / str(make_url(settings.storage.url).database),
+        enabled_plugins=declarations.plugins.enabled,
         projects=tuple(
             _project(name, entry, path.parent) for name, entry in declarations.projects.items()
         ),

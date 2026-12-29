@@ -14,9 +14,7 @@ from mandor.cli.start import (
     start_operation,
 )
 from mandor.cli.terminal import plain
-from mandor.core.operations.control import CancelOperation, ResumeOperation
 from mandor.core.operations.model import Operation, OperationState
-from mandor.core.operations.publish import PublishOperation
 from mandor.core.operations.queries import OperationStatus
 from mandor.sdk.publisher import Published
 from mandor.sdk.runner import RunReport
@@ -110,13 +108,7 @@ def cancel(ctx: typer.Context, operation: str) -> None:
 
     async def run() -> None:
         async with container.application() as application:
-            await application.control_operation.cancel(
-                CancelOperation(
-                    operation_id=operation,
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                )
-            )
+            await application.operation_control.cancel(operation, container.caller)
 
     asyncio.run(run())
     typer.echo(f"cancelled {operation}")
@@ -129,13 +121,7 @@ def resume(ctx: typer.Context, operation: str) -> None:
 
     async def run() -> Operation:
         async with container.application() as application:
-            return await application.control_operation.resume(
-                ResumeOperation(
-                    operation_id=operation,
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                )
-            )
+            return await application.operation_control.resume(operation, container.caller)
 
     resumed = asyncio.run(run())
     waits = resumed.state is OperationState.AWAITING_APPROVAL
@@ -155,14 +141,7 @@ def publish(
 
     async def run() -> Published:
         async with container.application() as application:
-            return await application.publish_operation.handle(
-                PublishOperation(
-                    operation_id=operation,
-                    message=message,
-                    requester=container.requester,
-                    correlation_id=container.correlation_id,
-                )
-            )
+            return await application.operation_publish.publish(operation, message, container.caller)
 
     published = asyncio.run(run())
     how = "published" if published.is_new else "already published"

@@ -16,7 +16,7 @@ class ErrorReportingGroup(TyperGroup):
             return super().invoke(ctx)
         except MandorError as error:
             container = ctx.find_object(Container)
-            correlation_id = error.correlation_id or (container and container.correlation_id)
+            correlation_id = error.correlation_id or (container and container.caller.correlation_id)
             # Tools and agents may have had a say in the message.
             message = "\n".join(plain(line) for line in error.message.splitlines())
             typer.echo(f"{error.code}: {message}", err=True)

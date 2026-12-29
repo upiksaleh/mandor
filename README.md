@@ -6,4 +6,6 @@ It is at an early stage: today it keeps track of projects, agents, and their rol
 
 To try it, follow [Install mandor](docs/operations/install.md), then [Run an agent](docs/operations/first-run.md) and [Let several agents work on a task](docs/operations/multi-step-workflows.md).
 
+To change mandor, start with [Contributing](CONTRIBUTING.md). To add a workflow engine without changing it, [write a plugin](docs/plugin-api/write-a-plugin.md).
+
 Licensed under the [Apache License 2.0](LICENSE).

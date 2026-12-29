@@ -1,0 +1,13 @@
+[project]
+name = "mandor-echo"
+version = "0.1.0"
+description = "Example plugin: a workflow engine that writes the prompt to a file"
+requires-python = ">=3.12"
+dependencies = ["mandor"]
+
+[project.entry-points."mandor.plugins"]
+echo = "mandor_echo:plugin"
+
+[build-system]
+requires = ["uv_build>=0.11.8"]
+build-backend = "uv_build"

@@ -67,7 +67,8 @@ class OperationQueries:
         step = None
         if snapshot and run.engine_run_id:
             engine = self._engines[snapshot.engine]
-            step = await engine.current_step(operation_id, run.engine_run_id)
+            worktree = self._runner.worktree(operation_id, repository)
+            step = await engine.current_step(worktree, run.engine_run_id)
         return OperationStatus(operation, report, approval, step)
 
     async def history(self, operation_id: str) -> OperationHistory:

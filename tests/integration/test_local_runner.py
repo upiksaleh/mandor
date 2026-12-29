@@ -54,7 +54,6 @@ def _runner(clone: Path, **options: float) -> LocalRunner:
 
 def _python(source: str, **changes: object) -> RunRequest:
     values: dict[str, object] = {
-        "operation_id": "op_1",
         "label": "agent",
         "command": (sys.executable, "-c", source),
         "env": (),
@@ -72,7 +71,7 @@ async def _run(clone: Path, request: RunRequest, **options: float) -> str:
     """Run in a new worktree and return the log without the line mandor adds."""
     runner = _runner(clone, **options)
     await runner.prepare("op_1", _repository(clone), Event())
-    await runner.run(request, _ignore, Event())
+    await runner.worktree("op_1", _repository(clone)).run(request, _ignore, Event())
     return _log(clone)
 
 
@@ -104,8 +103,8 @@ async def test_operations_do_not_share_a_worktree(clone: Path) -> None:
     runner = _runner(clone)
     for operation in ("op_1", "op_2"):
         await runner.prepare(operation, _repository(clone), Event())
-        await runner.run(
-            _python("open(input(), 'w')", operation_id=operation, stdin=f"{operation}\n"),
+        await runner.worktree(operation, _repository(clone)).run(
+            _python("open(input(), 'w')", stdin=f"{operation}\n"),
             _ignore,
             Event(),
         )
@@ -202,7 +201,7 @@ async def test_removed_worktree_is_reported_without_changes(clone: Path) -> None
     report = await runner.report("op_1", _repository(clone), base)
     assert (report.changes, report.output) == (None, ())
     with pytest.raises(MandorError, match="is gone"):
-        await runner.run(_python(""), _ignore, Event())
+        await runner.worktree("op_1", _repository(clone)).run(_python(""), _ignore, Event())
 
 
 async def test_prompt_arrives_unchanged_and_is_not_executed(clone: Path) -> None:
@@ -289,9 +288,13 @@ async def test_halt_stops_the_agent(clone: Path) -> None:
     runner = _runner(clone)
     await runner.prepare("op_1", _repository(clone), Event())
     with pytest.raises(Halted):
-        await runner.run(_python("import time; time.sleep(60)"), on_start, halt)
+        await runner.worktree("op_1", _repository(clone)).run(
+            _python("import time; time.sleep(60)"), on_start, halt
+        )
     with pytest.raises(Halted):
-        await runner.run(_python("open('x', 'w')"), _ignore, halt)
+        await runner.worktree("op_1", _repository(clone)).run(
+            _python("open('x', 'w')"), _ignore, halt
+        )
     assert not (clone.parent / "worktrees" / "op_1" / "x").exists()
 
 

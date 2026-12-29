@@ -11,10 +11,11 @@ from typer.testing import CliRunner
 from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.loader import load_config
+from mandor.core.caller import Caller
 from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import PromptSnapshot
-from mandor.core.operations.start import StartOperation, StartOperationHandler
+from mandor.core.operations.start import OperationStart, StartOperation
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.storage.database import open_engine
 from mandor.storage.operations import SqlSnapshotRepository
@@ -25,9 +26,8 @@ COMMAND = StartOperation(
     project="example",
     inputs={"task": "private words"},
     idempotency_key="key",
-    requester="tester",
-    correlation_id="cor_1",
 )
+CALLER = Caller("tester", "cor_1")
 
 
 def _invoke(config_file: Path, *arguments: str) -> Any:
@@ -71,7 +71,9 @@ def _start_results(config_file: Path) -> list[tuple[str, str | None]]:
 def _handle(config_file: Path, *commands: StartOperation) -> list[str]:
     async def run() -> list[str]:
         async with Container(config_file).application() as application:
-            return [(await application.start_operation.handle(c)).operation_id for c in commands]
+            return [
+                (await application.operation_start.start(c, CALLER)).operation_id for c in commands
+            ]
 
     return asyncio.run(run())
 
@@ -212,11 +214,11 @@ def test_failure_halfway_leaves_nothing(ready: Path) -> None:
         async def load() -> Any:
             return definitions
 
-        handler = StartOperationHandler(
+        operations = OperationStart(
             partial(BrokenUnitOfWork, engine), load, SystemClock(), RandomIdGenerator()
         )
         try:
-            await handler.handle(COMMAND)
+            await operations.start(COMMAND, CALLER)
         finally:
             await engine.dispose()
 

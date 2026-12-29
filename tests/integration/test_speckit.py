@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from mandor.core.ids import RandomIdGenerator
 from mandor.log import open_log
 from mandor.plugins.local_runner.runner import LocalRunner
 from mandor.plugins.speckit.engine import SpecKitWorkflowEngine
+from mandor.sdk import PluginContext, RepositorySpec
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import OperationLeases
@@ -69,6 +71,15 @@ if script.exists():
 """
 
 WAIT = "import time; (base / 'started').write_text(str(os.getpid())); time.sleep(60)"
+
+
+class ContractRunner(LocalRunner):
+    """Hands out worktrees that offer the public contract, and nothing else of this runner."""
+
+    def worktree(self, operation_id: str, repository: RepositorySpec) -> Any:
+        real = super().worktree(operation_id, repository)
+        members = ("path", "branch", "run", "capture", "git", "changes")
+        return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
 
 def _invoke(config_file: Path, *arguments: str) -> Any:
@@ -134,8 +145,11 @@ def _work(config_file: Path) -> None:
         unit_of_work = partial(SqlUnitOfWork, engine)
         clock, ids = SystemClock(), RandomIdGenerator()
         leases = OperationLeases(unit_of_work, clock, ids, requester="tester", runner="local")
-        runner = LocalRunner(config.data_path, os.environ, grace_seconds=5)
-        engines = {"speckit": SpecKitWorkflowEngine(runner, config.data_path, config_file.parent)}
+        runner = ContractRunner(config.data_path, os.environ, grace_seconds=5)
+        context = PluginContext(
+            data_path=config.data_path, project_path=config_file.parent, environment=os.environ
+        )
+        engines = {"speckit": SpecKitWorkflowEngine(context)}
         stop = asyncio.Event()
 
         def wait_until_idle() -> None:

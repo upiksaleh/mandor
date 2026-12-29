@@ -1,26 +1,39 @@
-from dataclasses import dataclass
-from enum import StrEnum
+"""What a plugin is. mandor finds it through an entry point in the group `mandor.plugins`."""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from mandor.sdk.publisher import Publisher
+from mandor.sdk.runner import Runner
+from mandor.sdk.workflow_engine import WorkflowEngine
+
+API_VERSION = 0
+"""Zero means that any release may change the contracts."""
 
 
-class CheckStatus(StrEnum):
-    OK = "ok"
-    WARN = "warn"
-    FAIL = "fail"
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PluginContext:
+    """All a plugin gets from mandor. It never sees the database: it reports, mandor decides."""
+
+    data_path: Path
+    """Where files may be stored that belong to neither a project nor a repository."""
+    project_path: Path
+    """The folder of `mandor.yaml`."""
+    environment: Mapping[str, str]
 
 
-@dataclass(frozen=True, slots=True)
-class CheckResult:
-    """One finding. The message of anything but `OK` also says how to fix it."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Plugin:
+    """What a plugin adds, by the name that is used for it in configuration files."""
 
-    name: str
-    status: CheckStatus
-    message: str
-
-
-@dataclass(frozen=True, slots=True)
-class DoctorReport:
-    results: tuple[CheckResult, ...]
-
-    @property
-    def healthy(self) -> bool:
-        return all(result.status is not CheckStatus.FAIL for result in self.results)
+    api_version: int
+    workflow_engines: Mapping[str, Callable[[PluginContext], WorkflowEngine]] = field(
+        default_factory=dict[str, Callable[[PluginContext], WorkflowEngine]]
+    )
+    runners: Mapping[str, Callable[[PluginContext], Runner]] = field(
+        default_factory=dict[str, Callable[[PluginContext], Runner]]
+    )
+    publishers: Mapping[str, Callable[[PluginContext], Publisher]] = field(
+        default_factory=dict[str, Callable[[PluginContext], Publisher]]
+    )

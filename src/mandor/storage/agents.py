@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import asdict
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,6 +60,7 @@ def _to_agent(row: AgentClientRow) -> AgentClient:
 def _to_manifest(stored: dict[str, Any]) -> AgentManifest:
     # JSON has no tuples.
     values: dict[str, Any] = {
-        name: tuple(value) if isinstance(value, list) else value for name, value in stored.items()
+        name: tuple(cast(list[Any], value)) if isinstance(value, list) else value
+        for name, value in stored.items()
     }
     return AgentManifest(**values)

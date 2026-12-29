@@ -21,6 +21,7 @@ from mandor.core.ids import RandomIdGenerator
 from mandor.log import open_log
 from mandor.plugins.builtin import BuiltinWorkflowEngine
 from mandor.plugins.local_runner.runner import LocalRunner
+from mandor.sdk import PluginContext
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import LeaseLost, OperationLeases
@@ -43,6 +44,7 @@ projects:
         role: developer
 """
 
+CONTEXT = PluginContext(data_path=Path(), project_path=Path(), environment={})
 WRITE_RESULT = "import sys; open('result', 'w').write(sys.stdin.read())"
 # Reports its process ID and how it treats Ctrl-C, then never ends by itself.
 WAIT = """
@@ -138,7 +140,7 @@ def _work(
 
     async def use(leases: OperationLeases) -> None:
         runner = LocalRunner(load_config(config_file).data_path, os.environ, grace_seconds=1)
-        engines = {"builtin": BuiltinWorkflowEngine(runner)}
+        engines = {"builtin": BuiltinWorkflowEngine(CONTEXT)}
         worker = Worker(leases, runner, engines, open_log(), heartbeat_seconds=0.1)
         stop = asyncio.Event()
 

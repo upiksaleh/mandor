@@ -13,6 +13,11 @@ server:
 storage:
   url: sqlite+aiosqlite:///./var/mandor.db
 
+# Plugins that came with mandor always run. A plugin you installed only runs when it is named here,
+# with the same rights as mandor itself.
+plugins:
+  enabled: []
+
 # This file is the only place that creates projects and gives agents a role.
 # Never put a token or another secret in it.
 #

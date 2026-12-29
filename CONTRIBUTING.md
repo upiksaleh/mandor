@@ -1,0 +1,46 @@
+# Contributing
+
+## Set up
+
+You need [uv](https://docs.astral.sh/uv/), git, and [Spec Kit](https://github.com/github/spec-kit), because the tests run the real `specify` command. No agent is needed: the tests bring their own.
+
+```sh
+uv tool install specify-cli==1.4.5
+uv sync
+uv run mandor --help
+```
+
+## Check your change
+
+CI runs the same commands on Python 3.12 and 3.14:
+
+```sh
+uv lock --check
+uv run ruff format --check .
+uv run ruff check .
+uv run pyright
+uv run pytest
+sh scripts/check-wheel.sh
+```
+
+## Where things go
+
+[Architecture](docs/architecture/overview.md) explains the packages. To find the right file:
+
+| To change | Look in |
+| --- | --- |
+| a rule, such as which states may follow each other | `src/mandor/core/<feature>/model.py` |
+| what happens when somebody asks for something | `src/mandor/core/<feature>/service.py`; for operations, the module of the use case |
+| a command | `src/mandor/cli/`, one file per group. It reads the input, calls a service, and prints |
+| a table or a query | `src/mandor/storage/`, with a new file in `migrations/versions/` when the schema changes |
+| a key of `mandor.yaml` | `src/mandor/config/models.py` |
+| a workflow engine, a runner, or a publisher | `src/mandor/plugins/`, or [a package of your own](docs/plugin-api/write-a-plugin.md) |
+| what plugins may rely on | `src/mandor/sdk/` |
+
+`tests/unit/test_imports.py` holds the table of who may import whom. When it refuses an import, the code usually belongs in another package.
+
+## Commits
+
+- Write [Conventional Commits](https://www.conventionalcommits.org/), such as `feat(approvals): let approvals expire`. The body says why.
+- Keep a change of behaviour and a refactoring in separate commits.
+- Describe what users notice in `CHANGELOG.md`, under `Unreleased`.

@@ -1,8 +1,10 @@
 import asyncio
+import os
 import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +16,8 @@ from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import OperationFailure
 from mandor.plugins.local_runner.runner import LocalRunner
+from mandor.plugins.push_branch import PushBranchPublisher
+from mandor.sdk import PluginContext, RepositorySpec
 from mandor.sdk.errors import ErrorCode
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -35,6 +39,15 @@ projects:
         role: developer
 """
 FAILURE = OperationFailure(ErrorCode.RUNNER_EXECUTION_FAILED, "it broke", retryable=False)
+
+
+class ContractRunner(LocalRunner):
+    """Hands out worktrees that offer the public contract, and nothing else of this runner."""
+
+    def worktree(self, operation_id: str, repository: RepositorySpec) -> Any:
+        real = super().worktree(operation_id, repository)
+        members = ("path", "branch", "run", "capture", "git", "changes")
+        return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
 
 def _invoke(config_file: Path, *arguments: str) -> Any:
@@ -176,6 +189,21 @@ def test_publishing_again_sends_nothing(ready: Path) -> None:
     (_worktree(ready, operation) / "more").touch()
     _run(ready, "operation", "publish", operation, "--message", "two")
     assert received.exists(), "the hook itself does not work"
+
+
+async def test_publisher_needs_nothing_but_the_contract(ready: Path) -> None:
+    config = load_config(ready)
+    repository = config.projects[0].repositories[0]
+    runner = ContractRunner(config.data_path, os.environ)
+    base = await runner.prepare("op_1", repository, asyncio.Event())
+    worktree = runner.worktree("op_1", repository)
+    _write(worktree.path)
+    context = PluginContext(
+        data_path=config.data_path, project_path=ready.parent, environment=os.environ
+    )
+    published = await PushBranchPublisher(context).publish(worktree, base, "work")
+    assert (published.branch, published.commits, published.is_new) == ("mandor/op_1", 1, True)
+    assert _refs(ready)["refs/heads/mandor/op_1"] == published.commit
 
 
 def test_uncommitted_work_needs_a_message(ready: Path) -> None:

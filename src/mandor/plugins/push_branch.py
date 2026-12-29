@@ -1,65 +1,67 @@
-from asyncio import Event
-from pathlib import Path
+"""Publishes the work of an operation as a branch of its repository."""
 
-from mandor.plugins.local_runner.git import GitClone, without_credentials
-from mandor.plugins.local_runner.runner import LocalRunner, branch_of
-from mandor.sdk.errors import ErrorCode, MandorError
-from mandor.sdk.publisher import Published
-from mandor.sdk.repository import RepositorySpec
+import re
+
+from mandor.sdk import (
+    API_VERSION,
+    ErrorCode,
+    MandorError,
+    Plugin,
+    PluginContext,
+    Published,
+    Worktree,
+)
 
 # Hooks of the repository may run its tests.
 _SECONDS = 15 * 60
 _SHOWN_LINES = 20
+_CREDENTIALS = re.compile(r"(?<=://)[^/@\s]+@")
 
 
 class PushBranchPublisher:
     """Commits and pushes with the git identity and credentials of the user running mandor."""
 
-    def __init__(self, runner: LocalRunner) -> None:
-        self._runner = runner
+    def __init__(self, context: PluginContext) -> None:
+        pass
 
-    async def publish(
-        self,
-        operation_id: str,
-        repository: RepositorySpec,
-        base_commit: str,
-        message: str | None,
-    ) -> Published:
-        worktree = self._runner.worktree(operation_id)
-        if not worktree.is_dir():
-            raise blocked(f"the worktree {worktree} is gone")
-        clone = self._runner.clone(repository, _SECONDS, Event())
-        changes = await clone.changes(worktree, base_commit)
+    async def publish(self, worktree: Worktree, base_commit: str, message: str | None) -> Published:
+        if not worktree.path.is_dir():
+            raise blocked(f"the worktree {worktree.path} is gone")
+        changes = await worktree.changes(base_commit, timeout_seconds=_SECONDS)
         if changes.uncommitted:
             if not message:
                 raise blocked(
                     f"{len(changes.uncommitted)} files are not committed; "
                     "pass --message to commit them"
                 )
-            await _git(clone, worktree, "add", "--all")
-            await _git(clone, worktree, "commit", "--quiet", f"--message={message}")
-            changes = await clone.changes(worktree, base_commit)
+            await _git(worktree, "add", "--all")
+            await _git(worktree, "commit", "--quiet", f"--message={message}")
+            changes = await worktree.changes(base_commit, timeout_seconds=_SECONDS)
         if changes.commits == 0:
             raise blocked("the operation changed nothing")
-        commit = (await _git(clone, worktree, "rev-parse", "HEAD")).strip()
-        branch = branch_of(operation_id)
-        await clone.use_ssh_without_questions()
+        commit = (await _git(worktree, "rev-parse", "HEAD")).strip()
         # The options keep the configuration of the clone from sending anything else.
         options = ("--porcelain", "--no-follow-tags", "--recurse-submodules=no")
-        refspec = f"{commit}:refs/heads/{branch}"
-        output = await _git(clone, worktree, "push", *options, "origin", refspec)
+        refspec = f"{commit}:refs/heads/{worktree.branch}"
+        output = await _git(worktree, "push", *options, "origin", refspec)
         is_new = not any(line.startswith("=") for line in output.splitlines())
-        return Published(branch=branch, commit=commit, commits=changes.commits, is_new=is_new)
+        return Published(
+            branch=worktree.branch, commit=commit, commits=changes.commits, is_new=is_new
+        )
 
 
 def blocked(reason: str) -> MandorError:
     return MandorError(ErrorCode.PUBLISH_POLICY_BLOCKED, f"nothing was published: {reason}")
 
 
-async def _git(clone: GitClone, worktree: Path, *arguments: str) -> str:
-    code, output, errors = await clone.run_in(worktree, *arguments)
+async def _git(worktree: Worktree, *arguments: str) -> str:
+    code, output, errors = await worktree.git(*arguments, timeout_seconds=_SECONDS)
     if code != 0:
         # A hook explains itself in several lines, on either stream.
-        lines = without_credentials(f"{output}\n{errors}").strip().splitlines()[-_SHOWN_LINES:]
+        text = _CREDENTIALS.sub("***@", f"{output}\n{errors}")
+        lines = text.strip().splitlines()[-_SHOWN_LINES:]
         raise blocked("\n  ".join((f"git {arguments[0]} failed", *lines)))
     return output
+
+
+plugin = Plugin(api_version=API_VERSION, publishers={"push_branch": PushBranchPublisher})

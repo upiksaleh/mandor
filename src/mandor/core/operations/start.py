@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from mandor.core.approvals.model import request_approval
 from mandor.core.audit import AuditRecord
+from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.ids import IdGenerator, IdPrefix
@@ -36,14 +37,12 @@ class StartOperation:
     workflow: str
     inputs: Mapping[str, str]
     idempotency_key: str
-    requester: str
-    correlation_id: str
     project: str | None = None
     repository: str | None = None
     agent: str | None = None
 
 
-class StartOperationHandler:
+class OperationStart:
     def __init__(
         self,
         unit_of_work: UnitOfWorkFactory,
@@ -56,7 +55,7 @@ class StartOperationHandler:
         self._clock = clock
         self._ids = ids
 
-    async def handle(self, command: StartOperation) -> Operation:
+    async def start(self, command: StartOperation, caller: Caller) -> Operation:
         """Store an operation with its snapshot, queued or waiting for approval.
 
         A refused request leaves only an audit record.
@@ -64,15 +63,15 @@ class StartOperationHandler:
         try:
             definitions = await self._definitions()
             async with self._unit_of_work() as uow:
-                operation = await self._start(command, definitions, uow)
+                operation = await self._start(command, definitions, uow, caller)
                 await uow.commit()
             return operation
         except MandorError as error:
-            await self._record_refusal(command, error)
+            await self._record_refusal(command, error, caller)
             raise
 
     async def _start(
-        self, command: StartOperation, definitions: Definitions, uow: UnitOfWork
+        self, command: StartOperation, definitions: Definitions, uow: UnitOfWork, caller: Caller
     ) -> Operation:
         earlier = await uow.idempotency.find(command.idempotency_key)
         if earlier is not None:
@@ -114,8 +113,8 @@ class StartOperationHandler:
                 repository=target.repository.spec.name,
                 agent=target.agent.name,
                 workflow=rule.name,
-                requester=command.requester,
-                correlation_id=command.correlation_id,
+                requester=caller.requester,
+                correlation_id=caller.correlation_id,
                 created_at=now,
             )
         )
@@ -143,10 +142,10 @@ class StartOperationHandler:
             AuditRecord(
                 audit_id=self._ids.new(IdPrefix.AUDIT),
                 occurred_at=now,
-                requester=command.requester,
+                requester=caller.requester,
                 command="start_operation",
                 result="succeeded",
-                correlation_id=command.correlation_id,
+                correlation_id=caller.correlation_id,
                 operation_id=change.operation.operation_id,
                 agent=target.agent.name,
                 project=target.project.name,
@@ -160,16 +159,18 @@ class StartOperationHandler:
         )
         return change.operation
 
-    async def _record_refusal(self, command: StartOperation, error: MandorError) -> None:
+    async def _record_refusal(
+        self, command: StartOperation, error: MandorError, caller: Caller
+    ) -> None:
         async with self._unit_of_work() as uow:
             uow.audit.add(
                 AuditRecord(
                     audit_id=self._ids.new(IdPrefix.AUDIT),
                     occurred_at=self._clock.now(),
-                    requester=command.requester,
+                    requester=caller.requester,
                     command="start_operation",
                     result="refused",
-                    correlation_id=command.correlation_id,
+                    correlation_id=caller.correlation_id,
                     agent=command.agent,
                     project=command.project,
                     repository=command.repository,
