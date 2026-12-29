@@ -1,8 +1,8 @@
 from itertools import count
 
-from mandor.domain.common.ids import IdPrefix
-from mandor.domain.projects.model import Membership, ProjectDeclaration, reconcile
-from mandor.domain.repositories.model import RepositorySpec
+from mandor.core.ids import IdPrefix
+from mandor.core.projects.model import Membership, ProjectDeclaration, reconcile
+from mandor.sdk.repository import RepositorySpec
 
 
 def _spec(name: str) -> RepositorySpec:

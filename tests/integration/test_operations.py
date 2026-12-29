@@ -8,17 +8,17 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.application.commands.start_operation import StartOperation
-from mandor.application.handlers.start_operation import StartOperationHandler
-from mandor.composition.container import Container
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.operations.snapshot import PromptSnapshot
-from mandor.infrastructure.clock import SystemClock
-from mandor.infrastructure.config.loader import load_config
-from mandor.infrastructure.ids import RandomIdGenerator
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlSnapshotRepository, SqlUnitOfWork
-from mandor.interfaces.cli.app import app
+from mandor.app import Container
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.clock import SystemClock
+from mandor.core.ids import RandomIdGenerator
+from mandor.core.operations.model import PromptSnapshot
+from mandor.core.operations.start import StartOperation, StartOperationHandler
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.storage.database import open_engine
+from mandor.storage.operations import SqlSnapshotRepository
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 COMMAND = StartOperation(
     workflow="implement",

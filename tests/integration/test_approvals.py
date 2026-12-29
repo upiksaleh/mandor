@@ -12,18 +12,17 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.application.commands.approvals import DecideApproval
-from mandor.application.handlers.approvals import DecideApprovalHandler
-from mandor.application.orchestration.leases import OperationLeases
-from mandor.application.ports.unit_of_work import UnitOfWork, UnitOfWorkFactory
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.operations.model import Operation
-from mandor.infrastructure.clock import SystemClock
-from mandor.infrastructure.config.loader import load_config
-from mandor.infrastructure.ids import RandomIdGenerator
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.approvals.service import DecideApproval, DecideApprovalHandler
+from mandor.core.clock import SystemClock
+from mandor.core.ids import RandomIdGenerator
+from mandor.core.operations.model import Operation
+from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.storage.database import open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
+from mandor.worker.leases import OperationLeases
 
 CONFIG = """\
 version: 1

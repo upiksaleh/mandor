@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from mandor.infrastructure.worker_lock import hold_worker_lock
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.worker.lock import hold_worker_lock
 
 
 def _doctor(config_file: Path) -> tuple[int, dict[str, str]]:

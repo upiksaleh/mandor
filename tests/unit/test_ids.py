@@ -2,8 +2,7 @@ import re
 
 import pytest
 
-from mandor.domain.common.ids import IdPrefix, format_id
-from mandor.infrastructure.ids import RandomIdGenerator
+from mandor.core.ids import IdPrefix, RandomIdGenerator, format_id
 
 
 def test_generated_ids_are_short_lowercase_and_distinct() -> None:

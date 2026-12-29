@@ -14,18 +14,18 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.adapters.runners.local import LocalRunner
-from mandor.adapters.workflow_engines.builtin import BuiltinWorkflowEngine
-from mandor.application.orchestration.leases import LeaseLost, OperationLeases
-from mandor.application.orchestration.worker import Worker
-from mandor.infrastructure.clock import SystemClock
-from mandor.infrastructure.config.loader import load_config
-from mandor.infrastructure.ids import RandomIdGenerator
-from mandor.infrastructure.observability.logging import open_log
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
-from mandor.infrastructure.worker_lock import hold_worker_lock, is_worker_alive
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.clock import SystemClock
+from mandor.core.ids import RandomIdGenerator
+from mandor.log import open_log
+from mandor.plugins.builtin import BuiltinWorkflowEngine
+from mandor.plugins.local_runner.runner import LocalRunner
+from mandor.storage.database import open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
+from mandor.worker.leases import LeaseLost, OperationLeases
+from mandor.worker.lock import hold_worker_lock, is_worker_alive
+from mandor.worker.loop import Worker
 
 CONFIG = """\
 version: 1
@@ -428,7 +428,7 @@ def test_failed_setup_keeps_the_agent_from_starting(ready: Path) -> None:
 
 
 def test_setup_that_hangs_is_stopped(ready: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("mandor.application.orchestration.worker.SETUP_SECONDS", 0.5)
+    monkeypatch.setattr("mandor.worker.loop.SETUP_SECONDS", 0.5)
     _setup(ready, "import time; time.sleep(60)")
     operation = _start(ready)
     _work(ready)

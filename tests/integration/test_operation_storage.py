@@ -4,19 +4,19 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.identity.model import AgentClient, AgentManifest
-from mandor.domain.operations.model import (
+from mandor.core.agents.model import AgentClient, AgentManifest
+from mandor.core.operations.model import (
     Operation,
     OperationFailure,
     OperationState,
     request,
     transition,
 )
-from mandor.domain.projects.model import Project
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.schema import migrate
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
+from mandor.core.projects.model import Project
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.storage.database import open_engine
+from mandor.storage.schema import migrate
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 OPERATION = Operation(

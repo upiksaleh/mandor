@@ -1,4 +1,4 @@
-from mandor.domain.common.errors import ErrorCode
+from mandor.sdk.errors import ErrorCode
 
 PUBLISHED_CODES = {
     "PROJECT_CONTEXT_REQUIRED",

@@ -1,7 +1,7 @@
 import pytest
 
-from mandor.application.prompts.template import render, template_problems
-from mandor.domain.common.errors import ErrorCode, MandorError
+from mandor.core.workflows.prompts import render, template_problems
+from mandor.sdk.errors import ErrorCode, MandorError
 
 
 @pytest.mark.parametrize(

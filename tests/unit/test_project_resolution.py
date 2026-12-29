@@ -1,10 +1,10 @@
 import pytest
 
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.identity.model import AgentClient, AgentManifest
-from mandor.domain.projects.model import Membership, Project
-from mandor.domain.projects.resolution import TargetRequest, resolve_target
-from mandor.domain.repositories.model import RepositoryBinding, RepositorySpec
+from mandor.core.agents.model import AgentClient, AgentManifest
+from mandor.core.projects.model import Membership, Project, RepositoryBinding
+from mandor.core.projects.resolution import TargetRequest, resolve_target
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.repository import RepositorySpec
 
 
 def _project(name: str, repositories: tuple[str, ...], **roles: str) -> Project:

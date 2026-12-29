@@ -1,0 +1,141 @@
+import asyncio
+from asyncio import Event
+from collections.abc import Mapping
+
+from structlog.typing import FilteringBoundLogger
+
+from mandor.core.operations.model import OperationFailure
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.runner import Halted, ProcessIdentity, Runner, RunRequest
+from mandor.sdk.workflow_engine import EngineJob, Gate, WorkflowEngine
+from mandor.worker.leases import Claim, Lease, LeaseLost, OperationLeases
+
+HEARTBEAT_SECONDS = 15
+SETUP_SECONDS = 10 * 60
+_IDLE_SECONDS = 2
+
+
+class Worker:
+    """Runs queued operations one at a time. Only one worker may exist per database."""
+
+    def __init__(
+        self,
+        leases: OperationLeases,
+        runner: Runner,
+        engines: Mapping[str, WorkflowEngine],
+        log: FilteringBoundLogger,
+        *,
+        heartbeat_seconds: float = HEARTBEAT_SECONDS,
+    ) -> None:
+        self._leases = leases
+        self._runner = runner
+        self._engines = engines
+        self._log = log
+        self._heartbeat_seconds = heartbeat_seconds
+
+    async def run(self, stop: Event) -> None:
+        """Work until `stop` is set. An agent that is running then is stopped, not awaited."""
+        self._log.info("worker_started")
+        await self._recover()
+        while not stop.is_set():
+            claim = await self._leases.claim()
+            if claim is None:
+                await _is_set_within(stop, _IDLE_SECONDS)
+            else:
+                await self._run(claim, stop)
+        self._log.info("worker_stopped")
+
+    async def _recover(self) -> None:
+        """End what an earlier worker left behind. It is dead, or this one would not be here."""
+        for run in await self._leases.held():
+            if run.lease_token is None:
+                continue
+            if run.pid is not None and run.process_started is not None:
+                await self._runner.stop_leftover(
+                    ProcessIdentity(run.pid, run.process_started),
+                    interrupt=run.engine_run_id is not None,
+                )
+            operation = await self._leases.finish(
+                Lease(run.operation_id, run.lease_token),
+                _unavailable("the worker ended while the operation was running"),
+            )
+            self._log.warning(
+                "operation_recovered", operation_id=run.operation_id, state=operation.state
+            )
+
+    async def _run(self, claim: Claim, stop: Event) -> None:
+        operation = claim.operation
+        log = self._log.bind(
+            operation_id=operation.operation_id, correlation_id=operation.correlation_id
+        )
+        log.info("operation_started", project=operation.project, agent=operation.agent)
+        halt = Event()
+        lease_kept = asyncio.create_task(self._keep_lease(claim.lease, stop))
+        lease_kept.add_done_callback(lambda _: halt.set())
+        outcome: OperationFailure | Gate | None = None
+        try:
+            outcome = await self._execute(claim, halt)
+        except MandorError as error:
+            outcome = OperationFailure(error.code, error.message, error.retryable)
+        except (Halted, LeaseLost):
+            outcome = _unavailable("the worker was stopped before the agent finished")
+        finally:
+            lease_kept.cancel()
+            await asyncio.wait({lease_kept})
+        ended = await self._leases.finish(claim.lease, outcome)
+        error = outcome.code if isinstance(outcome, OperationFailure) else None
+        log.info("operation_ended", state=ended.state, error=error)
+        if not lease_kept.cancelled():
+            error = lease_kept.exception()
+            if error and not isinstance(error, LeaseLost):
+                raise error
+
+    async def _execute(self, claim: Claim, halt: Event) -> Gate | None:
+        lease, snapshot, base = claim.lease, claim.snapshot, claim.run.base_commit
+
+        async def on_start(process: ProcessIdentity) -> None:
+            await self._leases.record(lease, pid=process.pid, process_started=process.started)
+
+        async def on_run(run_id: str) -> None:
+            await self._leases.record(lease, engine_run_id=run_id)
+
+        if base is None:
+            base = await self._runner.prepare(lease.operation_id, claim.repository, halt)
+            await self._leases.record(lease, base_commit=base)
+        if claim.repository.setup and not claim.run.setup_done:
+            setup = RunRequest(
+                operation_id=lease.operation_id,
+                label="setup",
+                command=claim.repository.setup,
+                env=snapshot.env,
+                stdin="",
+                timeout_seconds=SETUP_SECONDS,
+            )
+            await self._runner.run(setup, on_start, halt)
+            await self._leases.record(lease, setup_done=True)
+        job = EngineJob(
+            operation_id=lease.operation_id,
+            snapshot=snapshot,
+            repository=claim.repository,
+            base_commit=base,
+            run_id=claim.run.engine_run_id,
+            approved_step=claim.approved_step,
+        )
+        return await self._engines[snapshot.engine].run(job, on_run, on_start, halt)
+
+    async def _keep_lease(self, lease: Lease, stop: Event) -> None:
+        """Return when the worker has to stop. Raise `LeaseLost` once the operation is not ours."""
+        while not await _is_set_within(stop, self._heartbeat_seconds):
+            await self._leases.renew(lease)
+
+
+def _unavailable(message: str) -> OperationFailure:
+    return OperationFailure(ErrorCode.RUNNER_UNAVAILABLE, message, retryable=True)
+
+
+async def _is_set_within(event: Event, seconds: float) -> bool:
+    try:
+        async with asyncio.timeout(seconds):
+            return await event.wait()
+    except TimeoutError:
+        return False

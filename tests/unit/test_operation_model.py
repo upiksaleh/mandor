@@ -3,14 +3,14 @@ from itertools import product
 
 import pytest
 
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.operations.model import (
+from mandor.core.operations.model import (
     Operation,
     OperationFailure,
     OperationState,
     request,
     transition,
 )
+from mandor.sdk.errors import ErrorCode, MandorError
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 LATER = NOW + timedelta(seconds=1)

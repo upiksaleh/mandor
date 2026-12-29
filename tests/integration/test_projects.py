@@ -9,13 +9,13 @@ import pytest
 from alembic import command
 from typer.testing import CliRunner
 
-from mandor.domain.audit.model import AuditRecord
-from mandor.domain.projects.model import Project
-from mandor.infrastructure.config.loader import load_config
-from mandor.infrastructure.persistence import schema
-from mandor.infrastructure.persistence.database import create_database_file, open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.audit import AuditRecord
+from mandor.core.projects.model import Project
+from mandor.storage import schema as schema
+from mandor.storage.database import create_database_file, open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 SECOND_PROJECT = """\
   second:

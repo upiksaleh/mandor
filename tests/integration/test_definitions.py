@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
 
 WORKFLOW = "workflow-rules/implement.yaml"
 FEATURE = "workflow-rules/feature.yaml"

@@ -1,8 +1,8 @@
 import pytest
 
-from mandor.application.prompts.inputs import read_inputs
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.workflows.model import InputField, InputType
+from mandor.core.workflows.model import InputField, InputType
+from mandor.core.workflows.prompts import read_inputs
+from mandor.sdk.errors import ErrorCode, MandorError
 
 FIELDS = (
     InputField("task", InputType.STRING, required=True),

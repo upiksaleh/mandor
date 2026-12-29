@@ -7,12 +7,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.domain.audit.model import AuditRecord
-from mandor.domain.identity.model import AgentClient, AgentRegistration
-from mandor.infrastructure.config.loader import load_config
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.agents.model import AgentClient, AgentRegistration
+from mandor.core.audit import AuditRecord
+from mandor.storage.database import open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 AGENT = "claude-vps"
 MANIFEST = {

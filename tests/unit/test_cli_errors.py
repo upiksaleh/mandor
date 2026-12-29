@@ -4,9 +4,9 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.interfaces.cli.app import main
-from mandor.interfaces.cli.errors import ErrorReportingGroup
+from mandor.cli.errors import ErrorReportingGroup
+from mandor.cli.main import main
+from mandor.sdk.errors import ErrorCode, MandorError
 
 
 def _app_raising(error: Exception) -> typer.Typer:

@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from mandor.adapters.runners import process
-from mandor.adapters.runners.local import LocalRunner
-from mandor.application.ports.runner import Halted, ProcessIdentity, RunRequest
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.repositories.model import RepositorySpec
+from mandor.plugins.local_runner import process as process
+from mandor.plugins.local_runner.runner import LocalRunner
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.repository import RepositorySpec
+from mandor.sdk.runner import Halted, ProcessIdentity, RunRequest
 
 
 def _git(folder: Path, *arguments: str) -> str:

@@ -6,6 +6,11 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
 dependencies = [
     "aiosqlite>=0.22.1",
     "alembic>=1.20.1",
@@ -17,7 +22,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mandor = "mandor.interfaces.cli.app:app"
+mandor = "mandor.cli.main:app"
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12"]
@@ -44,4 +49,4 @@ line-length = 100
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "BLE", "PGH", "RUF"]
 
 [tool.pyright]
-include = ["src", "tests", "migrations"]
+include = ["src", "tests"]

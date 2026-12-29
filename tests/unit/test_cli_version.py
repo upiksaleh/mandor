@@ -2,7 +2,7 @@ from importlib.metadata import version
 
 from typer.testing import CliRunner
 
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
 
 
 def test_version_is_printed() -> None:

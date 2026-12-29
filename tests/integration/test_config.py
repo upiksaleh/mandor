@@ -4,10 +4,10 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.projects.model import Membership
-from mandor.infrastructure.config.loader import load_config
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.config.loader import load_config
+from mandor.core.projects.model import Membership
+from mandor.sdk.errors import ErrorCode, MandorError
 
 SECRET = "ghp_0123456789secret"
 

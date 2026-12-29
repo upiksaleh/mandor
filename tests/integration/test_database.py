@@ -10,13 +10,13 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from typer.testing import CliRunner
 
-from mandor.domain.audit.model import AuditRecord
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.schema import migrate, read_revision, require_current_schema
-from mandor.infrastructure.persistence.tables import Base
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
-from mandor.interfaces.cli.app import app
+from mandor.cli.main import app
+from mandor.core.audit import AuditRecord
+from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.storage.database import open_engine
+from mandor.storage.schema import migrate, read_revision, require_current_schema
+from mandor.storage.tables import Base
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -25,8 +25,8 @@ import asyncio, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[3])
 from test_database import record
-from mandor.infrastructure.persistence.database import open_engine
-from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
+from mandor.storage.database import open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 async def main():
     engine = open_engine(Path(sys.argv[1]))
