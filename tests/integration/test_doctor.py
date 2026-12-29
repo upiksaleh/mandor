@@ -1,0 +1,120 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from mandor.interfaces.cli.app import app
+
+
+def _doctor(config_file: Path) -> tuple[int, dict[str, str]]:
+    """Return the exit code and `status message` by check name."""
+    result = CliRunner().invoke(app, ["--config", str(config_file), "doctor"])
+    assert result.stderr == ""
+    checks: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        if line.startswith(("ok  ", "warn  ", "fail  ")):
+            status, rest = line.split(maxsplit=1)
+            name, message = rest.split(": ", 1)
+            checks[name] = f"{status} {message}"
+    return result.exit_code, checks
+
+
+def _snapshot(folder: Path) -> dict[Path, tuple[int, bytes]]:
+    return {
+        path: (path.stat().st_mtime_ns, path.read_bytes())
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.fixture
+def installed(config_file: Path) -> Path:
+    clone = config_file.parent / "repos" / "app"
+    subprocess.run(["git", "init", "--quiet", clone], check=True)
+    result = CliRunner().invoke(app, ["--config", str(config_file), "db", "migrate"])
+    assert result.exit_code == 0
+    return config_file
+
+
+def test_complete_installation_is_healthy(installed: Path) -> None:
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 0
+    assert set(checks) == {
+        "config",
+        "database file",
+        "database revision",
+        "git",
+        "repository example/app",
+    }
+    assert all(check.startswith("ok ") for check in checks.values())
+
+
+def test_nothing_is_written(installed: Path) -> None:
+    before = _snapshot(installed.parent)
+    _doctor(installed)
+    assert _snapshot(installed.parent) == before
+
+
+def test_broken_config_does_not_stop_the_other_checks(installed: Path) -> None:
+    installed.write_text("version: 1\nsever: {}\n")
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 1
+    assert checks["config"].startswith("fail invalid configuration")
+    assert checks["git"].startswith("ok ")
+    assert checks["database"].startswith("warn skipped")
+
+
+def test_missing_database_is_reported_and_not_created(config_file: Path) -> None:
+    exit_code, checks = _doctor(config_file)
+    assert exit_code == 1
+    assert checks["database file"].startswith("fail ")
+    assert "mandor db migrate" in checks["database file"]
+    assert not (config_file.parent / "var").exists()
+
+
+def test_database_readable_by_others_is_reported(installed: Path) -> None:
+    (installed.parent / "var" / "mandor.db").chmod(0o644)
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 1
+    assert "mode 0644" in checks["database file"]
+    assert "chmod 600" in checks["database file"]
+
+
+def test_unmigrated_database_is_reported(config_file: Path) -> None:
+    database = config_file.parent / "var" / "mandor.db"
+    database.parent.mkdir()
+    database.touch(mode=0o600)
+    exit_code, checks = _doctor(config_file)
+    assert exit_code == 1
+    assert checks["database file"].startswith("ok ")
+    assert "mandor db migrate" in checks["database revision"]
+
+
+@pytest.mark.parametrize("problem", ["missing", "plain folder", "folder inside another clone"])
+def test_unusable_working_directory_is_reported(installed: Path, problem: str) -> None:
+    clone = installed.parent / "repos" / "app"
+    clone.rename(installed.parent / "moved")
+    if problem != "missing":
+        clone.mkdir()
+    if problem == "folder inside another clone":
+        subprocess.run(["git", "init", "--quiet", installed.parent], check=True)
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 1
+    assert checks["repository example/app"].startswith("fail ")
+    assert str(clone) in checks["repository example/app"]
+
+
+def test_missing_git_is_reported_once(
+    installed: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path_factory.mktemp("empty")))
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 1
+    assert checks["git"].startswith("fail ")
+    assert checks["repository example/app"].startswith("warn ")
+
+
+def test_git_environment_does_not_mislead(installed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_DIR", "/nonexistent")
+    assert _doctor(installed)[0] == 0

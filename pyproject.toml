@@ -1,0 +1,45 @@
+[project]
+name = "mandor"
+version = "0.1.0"
+description = "Event-driven control plane for coordinating AI agents"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "pydantic-settings[yaml]>=2.16.4",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "typer>=0.30.3",
+]
+
+[project.scripts]
+mandor = "mandor.interfaces.cli.app:app"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "anyio>=4.16.0",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+anyio_mode = "auto"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "BLE", "PGH", "RUF"]
+
+[tool.pyright]
+include = ["src", "tests", "migrations"]
