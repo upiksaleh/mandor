@@ -31,6 +31,8 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
 
    Without a sandbox, `claude -p` refuses shell commands that need a permission, so the agent cannot run tests. `codex exec` without `--sandbox` can only read.
 
+   On Linux, the sandbox of Claude Code needs `bubblewrap` and `socat`. On Debian or Ubuntu, run `sudo apt-get install bubblewrap socat`. When either is missing, the operation fails and its last output says so. When the system blocks the sandbox in another way, the operation can still end as `succeeded` while the agent reports that no command would run; see [Troubleshoot sandboxing](https://code.claude.com/docs/en/sandbox-troubleshooting).
+
 2. Register the agent under the name it has in `mandor.yaml`:
 
    ```console
