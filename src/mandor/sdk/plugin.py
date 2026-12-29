@@ -22,6 +22,8 @@ class PluginContext:
     project_path: Path
     """The folder of `mandor.yaml`."""
     environment: Mapping[str, str]
+    run_as: str | None = None
+    """The system user agents have to run as, if not the one running mandor."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

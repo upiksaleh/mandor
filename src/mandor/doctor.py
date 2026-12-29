@@ -1,7 +1,6 @@
 """Checks of the installation. None of them may write anything."""
 
 import os
-import shutil
 import socket
 import subprocess
 from collections.abc import Collection, Iterator, Mapping
@@ -13,6 +12,7 @@ from mandor.config.loader import LoadedConfig
 from mandor.core.workflows.model import Definitions
 from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.errors import MandorError
+from mandor.sdk.runner import Runner
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.storage.database import FILE_MODE
 from mandor.storage.schema import MIGRATE_HINT, read_agent_names, require_current_schema
@@ -30,39 +30,45 @@ class DoctorReport:
         return all(result.status is not CheckStatus.FAIL for result in self.results)
 
 
+def diagnose_broken(error: MandorError) -> DoctorReport:
+    """Run the few checks that do not need the configuration."""
+    skipped = "skipped; fix the configuration first"
+    return DoctorReport(
+        (
+            CheckResult("config", CheckStatus.FAIL, error.message),
+            CheckResult("definitions", CheckStatus.WARN, skipped),
+            CheckResult("database", CheckStatus.WARN, skipped),
+            _check_git(),
+            CheckResult("repositories", CheckStatus.WARN, skipped),
+        )
+    )
+
+
 def diagnose(
-    config: LoadedConfig | MandorError,
+    config: LoadedConfig,
+    runner: Runner,
     engines: Mapping[str, WorkflowEngine],
     event_types: Collection[str],
 ) -> DoctorReport:
-    """Run every check. Those that need the configuration are skipped when it is broken."""
     git = _check_git()
-    if isinstance(config, MandorError):
-        skipped = "skipped; fix the configuration first"
-        return DoctorReport(
-            (
-                CheckResult("config", CheckStatus.FAIL, config.message),
-                CheckResult("definitions", CheckStatus.WARN, skipped),
-                CheckResult("database", CheckStatus.WARN, skipped),
-                git,
-                CheckResult("repositories", CheckStatus.WARN, skipped),
-            )
-        )
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            *_check_definitions(config, engines, event_types),
+            *_check_definitions(config, runner, engines, event_types),
             *_check_database(config),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
             _check_worker(config.data_path),
-            _check_approvals(),
+            *_check_runner(config, runner),
         )
     )
 
 
 def _check_definitions(
-    config: LoadedConfig, engines: Mapping[str, WorkflowEngine], event_types: Collection[str]
+    config: LoadedConfig,
+    runner: Runner,
+    engines: Mapping[str, WorkflowEngine],
+    event_types: Collection[str],
 ) -> Iterator[CheckResult]:
     folder = config.definitions_path
     try:
@@ -73,19 +79,23 @@ def _check_definitions(
         yield CheckResult("definitions", CheckStatus.FAIL, error.message)
         return
     yield CheckResult("definitions", CheckStatus.OK, str(folder))
-    yield from _check_commands(definitions)
+    yield from _check_commands(definitions, runner)
     yield from _check_triggers(config, definitions)
     for name in sorted({rule.engine for rule in definitions.workflows.values()}):
-        if result := engines[name].check():
+        if result := engines[name].check(runner.probe):
             yield result
 
 
-def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
+def _check_commands(definitions: Definitions, runner: Runner) -> Iterator[CheckResult]:
     for profile in definitions.profiles.values():
         name, command = f"agent profile {profile.name}", profile.command[0]
         if "/" in command and not command.startswith("/"):
             yield CheckResult(name, CheckStatus.OK, f"{command} is looked up in the worktree")
-        elif found := shutil.which(command):
+            continue
+        # The full path, because a profile may set a PATH that has no shell.
+        look = ("/bin/sh", "-c", 'command -v "$1"', "sh", command)
+        code, found = runner.probe(look, profile.env)
+        if code == 0:
             yield CheckResult(name, CheckStatus.OK, found)
         else:
             # Not a failure: the examples cover agents that need not be installed.
@@ -140,14 +150,30 @@ def _check_worker(data_path: Path) -> CheckResult:
     )
 
 
-def _check_approvals() -> CheckResult:
-    # The setting that would run agents as another user does not exist yet.
-    return CheckResult(
-        "approvals",
-        CheckStatus.WARN,
-        "agents run as you and could approve their own work; only their sandbox prevents it, "
-        "so keep the sandbox options in every agent profile",
-    )
+def _check_runner(config: LoadedConfig, runner: Runner) -> Iterator[CheckResult]:
+    own = runner.check()
+    if own:
+        yield own
+    if config.run_as is None:
+        yield CheckResult(
+            "approvals",
+            CheckStatus.WARN,
+            "agents run as you and could approve their own work; only their sandbox prevents it, "
+            "so keep the sandbox options in every agent profile, or set `run_as` under `runner`",
+        )
+    elif own and own.status is CheckStatus.OK:
+        path = str(config.database_path)
+        if runner.probe(("test", "-r", path))[0] == 0:
+            yield CheckResult(
+                "approvals",
+                CheckStatus.FAIL,
+                f"{config.run_as} can read {path}, so agents could approve their own work; "
+                f"run `chmod {FILE_MODE:o} {path}`",
+            )
+        else:
+            yield CheckResult(
+                "approvals", CheckStatus.OK, f"{config.run_as} cannot open the database"
+            )
 
 
 def _check_database(config: LoadedConfig) -> Iterator[CheckResult]:

@@ -90,7 +90,7 @@ mandor approval reject <approval>
 
 `approve` shows what you approve and asks for confirmation: before a start the whole prompt and what runs, at a gate its message, the worktree, and the changed files. `reject` cancels the operation for good. An approval nobody decides expires after 7 days, and the operation fails; `mandor operation resume <operation>` asks again.
 
-Agents run as you. Only their sandbox keeps them from approving their own work, so keep the sandbox options.
+Agents run as you, unless you [give them a user of their own](run-on-a-server.md). Without one, only their sandbox keeps them from approving their own work, so keep the sandbox options.
 
 ## Continue after a failure
 
@@ -115,7 +115,7 @@ approval: none
 - The profile of the agent with the role gives the `instructions`, `env`, and `timeout_minutes`, which covers the whole run. Its `command` is not used: each step names its own agent with `integration`.
 - Add options to the command of an agent with `SPECKIT_INTEGRATION_<AGENT>_EXTRA_ARGS` under `env`. Codex needs none for a review, because it can only read by default.
 - Give every `prompt` step a `timeout` in seconds, or Spec Kit stops it after 300.
-- A `shell` step runs outside any sandbox. Do not let it run files an agent may have changed, unless a gate comes first.
+- A `shell` step runs outside any sandbox, as the same user as the agents. Do not let it run files an agent may have changed, unless a gate comes first.
 - Steps of type `workflow`, which call another workflow, are not supported yet.
 
 The workflow is stored when the operation starts, so later edits do not change it. mandor copies `.specify/` to the worktree and hides it from git there; files of that folder your repository tracks itself are left alone.

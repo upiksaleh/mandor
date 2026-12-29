@@ -148,6 +148,13 @@ def test_gaps_that_keep_work_waiting_are_warnings(installed: Path) -> None:
     assert checks["agent codex"].startswith("warn has a role but is not registered")
     assert checks["agent claude-vps"] == "ok registered"
     assert checks["agent profile claude-vps"].startswith("warn command absent-agent was not found")
+    profile.write_text(
+        f"version: 1\ncommand: [own]\nenv: ['PATH={installed.parent}']\ntimeout_minutes: 1\n"
+    )
+    (installed.parent / "own").write_text("#!/bin/sh\n")
+    (installed.parent / "own").chmod(0o755)
+    found = _doctor(installed)[1]["agent profile claude-vps"]
+    assert found == f"ok {installed.parent / 'own'}"
 
 
 def test_reasons_for_a_label_without_effect_are_warnings(installed: Path) -> None:

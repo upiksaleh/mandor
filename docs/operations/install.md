@@ -49,8 +49,8 @@ Next, [run an agent](first-run.md).
 
 - mandor reads the file given with `--config`, else the one named in `MANDOR_CONFIG`, else `mandor.yaml` in the current folder.
 - Relative paths in the file start at the folder of the file.
-- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects` and `plugins` sections can only be changed in the file, because they give agents their roles and let plugins run.
+- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects`, `plugins`, and `runner` sections can only be changed in the file, because they decide what agents and plugins may do.
 - A project or repository you remove from the file becomes inactive. Its history stays, but its agents lose their roles.
 - Never put a token or another secret in the file.
 
-Worktrees and logs are kept in the folder of the database. The database and the logs are readable only by the user who created them. Run every mandor command as that user.
+Worktrees and logs are kept in the folder of the database. The database and the logs are readable only by the user who created them. Run every mandor command as that user. The worktrees belong to the agents instead when they [run as a user of their own](run-on-a-server.md).

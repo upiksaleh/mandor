@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
+from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk.runner import Halted, ProcessIdentity
 
 _POLL_SECONDS = 0.05
@@ -27,16 +28,19 @@ async def run_process(
     halt: asyncio.Event,
     on_start: Callable[[ProcessIdentity], Awaitable[None]] | None = None,
     stop_signal: int = signal.SIGTERM,
+    user: AgentUser | None = None,
 ) -> int:
     """Return the exit code, or raise `TimeoutError` or `Halted`. The whole group is gone then.
 
-    `stop_signal` is how the command is asked to end early, before it is killed.
+    `stop_signal` is how the command is asked to end early, before it is killed. Without a
+    `user` the command runs as the user of mandor. `NotADirectoryError` means that a `user`
+    could not enter `cwd`.
     """
     if halt.is_set():
         raise Halted
     process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=cwd,
+        *(user.command(command, cwd, env) if user else command),
+        cwd="/" if user else cwd,
         env=env,
         stdin=stdin,
         stdout=stdout,
@@ -48,18 +52,22 @@ async def run_process(
             await on_start(ProcessIdentity(process.pid, started))
         code = await _exit_code(process, timeout_seconds, halt)
         stop_signal = signal.SIGTERM
-        return code
     finally:
         # Also after a normal exit, because the agent may have left children behind.
-        await _stop_group(process.pid, stop_signal, grace_seconds)
+        await _stop_group(process.pid, stop_signal, grace_seconds, user)
         await process.wait()
+    if user:
+        await user.check(code, command[0], cwd)
+    return code
 
 
-async def stop_leftover(process: ProcessIdentity, stop_signal: int, grace_seconds: float) -> None:
+async def stop_leftover(
+    process: ProcessIdentity, stop_signal: int, grace_seconds: float, user: AgentUser | None
+) -> None:
     # shortcut: children of a leader that is gone are left alone, because nothing proves the
     # group is still ours; record a cgroup or the members when that turns out to matter.
     if await started_at(process.pid) == process.started:
-        await _stop_group(process.pid, stop_signal, grace_seconds)
+        await _stop_group(process.pid, stop_signal, grace_seconds, user)
 
 
 async def started_at(pid: int) -> str | None:
@@ -106,7 +114,14 @@ async def _exit_code(
         halted.cancel()
 
 
-async def _stop_group(group: int, stop_signal: int, grace_seconds: float) -> None:
+async def _stop_group(
+    group: int, stop_signal: int, grace_seconds: float, user: AgentUser | None
+) -> None:
+    if user:
+        await user.stop_group(group, stop_signal, grace_seconds, _KILL_WAIT_SECONDS)
+        # Only `sudo` can be left, and nobody would wait for it when it lost its permission.
+        _signal_group(group, signal.SIGKILL)
+        return
     loop = asyncio.get_running_loop()
     for number, seconds in ((stop_signal, grace_seconds), (signal.SIGKILL, _KILL_WAIT_SECONDS)):
         deadline = loop.time() + seconds

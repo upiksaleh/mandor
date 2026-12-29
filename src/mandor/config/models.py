@@ -39,17 +39,6 @@ class DefaultsSettings(Section):
     reasoning_effort: Text = "medium"
 
 
-class RunnerSettings(Section):
-    run_as: Text | None = None
-
-    @field_validator("run_as")
-    @classmethod
-    def _is_not_supported(cls, value: str | None) -> None:
-        # Ignoring it would run agents with more rights than the operator believes.
-        if value is not None:
-            raise ValueError("not supported yet; leave it empty")
-
-
 class Settings(BaseSettings):
     """Deployment settings. Environment variables may override them."""
 
@@ -64,7 +53,6 @@ class Settings(BaseSettings):
     server: ServerSettings = ServerSettings()
     storage: StorageSettings = StorageSettings()
     defaults: DefaultsSettings = DefaultsSettings()
-    runner: RunnerSettings = RunnerSettings()
 
 
 class RepositoryEntry(Section):
@@ -89,11 +77,19 @@ class PluginsEntry(Section):
     enabled: tuple[Text, ...] = ()
 
 
+class RunnerEntry(Section):
+    run_as: Text | None = None
+
+
 class Declarations(Section):
-    """Entries that grant access. They come from the file only, never from the environment."""
+    """Entries that grant access or take it away. They come from the file only.
+
+    An environment differs between a service and a shell, and may be set by somebody else.
+    """
 
     version: Literal[1]
     plugins: PluginsEntry = PluginsEntry()
+    runner: RunnerEntry = RunnerEntry()
     projects: dict[Text, ProjectEntry] = {}
 
 

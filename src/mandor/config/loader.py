@@ -22,6 +22,8 @@ class LoadedConfig:
     database_path: Path
     enabled_plugins: tuple[str, ...]
     """Those that run in addition to the built-in ones."""
+    run_as: str | None
+    """The system user agents run as, if not the one running mandor."""
     projects: tuple[ProjectDeclaration, ...]
 
     @property
@@ -68,6 +70,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
         settings=settings,
         database_path=path.parent / str(make_url(settings.storage.url).database),
         enabled_plugins=declarations.plugins.enabled,
+        run_as=declarations.runner.run_as,
         projects=tuple(
             _project(name, entry, path.parent) for name, entry in declarations.projects.items()
         ),

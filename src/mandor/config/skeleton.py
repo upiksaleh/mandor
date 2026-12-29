@@ -18,6 +18,11 @@ storage:
 plugins:
   enabled: []
 
+# Agents run as you. On a server, give them a system user of their own and remove the "# " below:
+# https://github.com/upiksaleh/mandor/blob/main/docs/operations/run-on-a-server.md
+# runner:
+#   run_as: mandor-agent
+
 # This file is the only place that creates projects and gives agents a role.
 # Never put a token or another secret in it.
 #

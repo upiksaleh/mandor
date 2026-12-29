@@ -25,9 +25,12 @@ class PushBranchPublisher:
         pass
 
     async def publish(self, worktree: Worktree, base_commit: str, message: str | None) -> Published:
-        if not worktree.path.is_dir():
-            raise blocked(f"the worktree {worktree.path} is gone")
-        changes = await worktree.changes(base_commit, timeout_seconds=_SECONDS)
+        try:
+            changes = await worktree.changes(base_commit, timeout_seconds=_SECONDS)
+        except MandorError as error:
+            if error.code is ErrorCode.RUNNER_EXECUTION_FAILED:
+                raise blocked(error.message) from error
+            raise
         if changes.uncommitted:
             if not message:
                 raise blocked(
@@ -40,10 +43,7 @@ class PushBranchPublisher:
         if changes.commits == 0:
             raise blocked("the operation changed nothing")
         commit = (await _git(worktree, "rev-parse", "HEAD")).strip()
-        # The options keep the configuration of the clone from sending anything else.
-        options = ("--porcelain", "--no-follow-tags", "--recurse-submodules=no")
-        refspec = f"{commit}:refs/heads/{worktree.branch}"
-        output = await _git(worktree, "push", *options, "origin", refspec)
+        output = _checked("push", *await worktree.push(commit, timeout_seconds=_SECONDS))
         is_new = not any(line.startswith("=") for line in output.splitlines())
         return Published(
             branch=worktree.branch, commit=commit, commits=changes.commits, is_new=is_new
@@ -55,12 +55,15 @@ def blocked(reason: str) -> MandorError:
 
 
 async def _git(worktree: Worktree, *arguments: str) -> str:
-    code, output, errors = await worktree.git(*arguments, timeout_seconds=_SECONDS)
+    return _checked(arguments[0], *await worktree.git(*arguments, timeout_seconds=_SECONDS))
+
+
+def _checked(command: str, code: int, output: str, errors: str) -> str:
     if code != 0:
         # A hook explains itself in several lines, on either stream.
         text = _CREDENTIALS.sub("***@", f"{output}\n{errors}")
         lines = text.strip().splitlines()[-_SHOWN_LINES:]
-        raise blocked("\n  ".join((f"git {arguments[0]} failed", *lines)))
+        raise blocked("\n  ".join((f"git {command} failed", *lines)))
     return output
 
 

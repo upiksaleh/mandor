@@ -67,5 +67,6 @@ mandor ships its types, so a type checker finds a method that is missing or wron
 
 - Raise `MandorError` with a code from `ErrorCode` for a failure the user should see. The message ends up in `mandor operation status`.
 - Read a secret from `PluginContext.environment`, under a name that starts with `MANDOR_`: mandor never passes such a variable on to an agent.
+- Read and write files in a worktree with commands, through `Worktree.run` and `Worktree.capture`. The folder can belong to a system user whose files mandor cannot open.
 - Run git through `Worktree.git`, never yourself. An agent can change the `.git` file of its worktree and make git run a program of its choice.
 - mandor refuses to start with a plugin that cannot be loaded, that was made for another API version, or that uses a name which is already taken.

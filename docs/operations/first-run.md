@@ -6,7 +6,7 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
 
 ## Before you start
 
-- **The agent runs as you.** It has the rights of the user who runs the worker. Its sandbox is what keeps it in its folder, so do not remove the sandbox options from its profile.
+- **The agent runs as you.** It has the rights of the user who runs the worker. Its sandbox is what keeps it in its folder, so do not remove the sandbox options from its profile. On a server, [give agents a user of their own](run-on-a-server.md).
 - **Keep `mandor.yaml` out of other repositories.** The agents work in folders below it, and Claude Code also reads the instructions kept in every parent folder.
 
 ## Steps

@@ -3,7 +3,16 @@
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 
-from mandor.sdk import API_VERSION, EngineJob, OnStart, Plugin, PluginContext, Worktree
+from mandor.sdk import (
+    API_VERSION,
+    EngineJob,
+    OnStart,
+    Plugin,
+    PluginContext,
+    Probe,
+    RunRequest,
+    Worktree,
+)
 
 
 class EchoEngine:
@@ -14,7 +23,7 @@ class EchoEngine:
         if workflow is not None:
             raise ValueError("not used by engine echo")
 
-    def check(self) -> None:
+    def check(self, probe: Probe) -> None:
         return None
 
     async def run(
@@ -24,7 +33,15 @@ class EchoEngine:
         on_start: OnStart,
         halt: Event,
     ) -> None:
-        (job.worktree.path / "ECHO.md").write_text(job.prompt, encoding="utf-8")
+        # A command, because the worktree can belong to a user whose files mandor cannot write.
+        request = RunRequest(
+            label="echo",
+            command=("sh", "-c", "cat >ECHO.md"),
+            env=job.env,
+            stdin=job.prompt,
+            timeout_seconds=job.timeout_seconds,
+        )
+        await job.worktree.run(request, on_start, halt)
 
     async def current_step(self, worktree: Worktree, run_id: str) -> None:
         return None

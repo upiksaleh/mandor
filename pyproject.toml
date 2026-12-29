@@ -48,7 +48,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+# tests/system needs a second system user, see scripts/check-run-as.sh.
+testpaths = ["tests/unit", "tests/contract", "tests/integration", "tests/e2e"]
 addopts = "--strict-markers --strict-config"
 anyio_mode = "auto"
 filterwarnings = ["error"]

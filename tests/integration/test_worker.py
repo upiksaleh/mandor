@@ -134,6 +134,12 @@ def _with_leases[T](
     return asyncio.run(run())
 
 
+def _stored_pid(config_file: Path) -> int | None:
+    """Return the process of the only operation that runs."""
+    [run] = _with_leases(config_file, lambda leases: leases.held())
+    return run.pid
+
+
 def _work(
     config_file: Path,
     *,
@@ -271,7 +277,8 @@ def test_next_worker_cleans_up_after_a_killed_one(
     operation = _start(ready)
     worktree = _worktree(ready, operation)
     worker = spawn()
-    _wait_for((worktree / "started").exists)
+    # The agent can be faster than the worker, which stores the process it has to be found by.
+    _wait_for(lambda: (worktree / "started").exists() and _stored_pid(ready) is not None)
     worker.kill()
     worker.wait()
     status = _run(ready, "operation", "status", operation)

@@ -1,12 +1,10 @@
 import asyncio
+import io
 import json
-import os
 import re
-import shutil
-import stat
-import subprocess
+import tarfile
 from asyncio import Event
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -32,6 +30,7 @@ from mandor.sdk import (
     MandorError,
     OnStart,
     PluginContext,
+    Probe,
     RunRequest,
     Worktree,
 )
@@ -39,8 +38,28 @@ from mandor.sdk import (
 _FOLDER = ".specify"
 _WORKFLOWS = f"{_FOLDER}/workflows"
 _RUNS = f"{_WORKFLOWS}/runs"
-_GIT_SECONDS = 60
+_FILE_SECONDS = 60
 _COMMON_FOLDER = ("--path-format=absolute", "--git-common-dir")
+_STATE_LIMIT = 50_000_000
+# The files belong to the user agents run as, so these small scripts do all work on them.
+_HIDE = """\
+exec 2>&1
+grep -qxF "$2" "$1" 2>/dev/null && exit 0
+mkdir -p "$(dirname "$1")"
+[ -z "$(tail -c 1 "$1" 2>/dev/null)" ] || echo >>"$1"
+echo "$2" >>"$1"
+"""
+_REMOVE_LINKS = """\
+exec 2>&1
+for folder; do [ ! -L "$folder" ] || rm "$folder"; done
+"""
+_UNPACK = """\
+exec 2>&1
+mkdir -p "$1" && tar -xf - -C "$1"
+"""
+_READ = f"""\
+[ -f "$1" ] && [ ! -L "$1" ] && head -c {_STATE_LIMIT} "$1"
+"""
 _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
@@ -53,7 +72,6 @@ class SpecKitWorkflowEngine:
     """
 
     def __init__(self, context: PluginContext) -> None:
-        self._data_path = context.data_path
         self._project_path = context.project_path
 
     def load(self, workflow: str | None) -> EngineWorkflow:
@@ -61,17 +79,15 @@ class SpecKitWorkflowEngine:
             raise ValueError("engine speckit needs the ID of a workflow in .specify/workflows")
         return load_workflow(self._project_path / _WORKFLOWS / str(workflow) / "workflow.yml")
 
-    def check(self) -> CheckResult:
+    def check(self, probe: Probe) -> CheckResult:
+        code, output = probe(("specify", "--version"))
+        if code != 0:
+            return CheckResult("spec kit", CheckStatus.WARN, MISSING)
         try:
-            done = subprocess.run(
-                ("specify", "--version"), capture_output=True, text=True, timeout=10, check=True
-            )
-            check_version(done.stdout)
+            check_version(output)
         except MandorError as error:
             return CheckResult("spec kit", CheckStatus.WARN, error.message)
-        except (OSError, subprocess.SubprocessError):
-            return CheckResult("spec kit", CheckStatus.WARN, MISSING)
-        return CheckResult("spec kit", CheckStatus.OK, done.stdout.strip())
+        return CheckResult("spec kit", CheckStatus.OK, output)
 
     async def run(
         self,
@@ -81,28 +97,27 @@ class SpecKitWorkflowEngine:
         halt: Event,
     ) -> Gate | None:
         await self._require_version(job, halt)
-        worktree = job.worktree.path
-        state = await asyncio.to_thread(_read_state, worktree, job.run_id) if job.run_id else None
+        state = await _read_state(job.worktree, job.run_id, halt) if job.run_id else None
         status = state["status"] if state else None
         if status == "completed":
             return None
         if job.run_id and state and status in ("failed", "paused"):
-            await self._place(job, worktree, _WORKFLOWS, halt)
-            await _attempt(_restore_run, worktree, job, state)
+            await self._place(job, _WORKFLOWS, halt)
+            await _restore_run(job, state, halt)
             command = ["resume", job.run_id]
             if job.approved_step:
                 command += ["--input", f"{_verdict_input(job)}={APPROVE}"]
             return await self._specify(job, job.run_id, command, on_start, halt)
         # Spec Kit refuses to continue a run that was killed, so its steps start over.
         run_id = _next_run(job)
-        await self._place(job, worktree, _WORKFLOWS if job.run_id else _FOLDER, halt)
-        file = await _attempt(self._write_definition, job)
+        await self._place(job, _WORKFLOWS if job.run_id else _FOLDER, halt)
+        file = await self._write_definition(job, halt)
         await on_run(run_id)
         command = ["run", str(file), "--input", f"{PROMPT_INPUT}={job.prompt}"]
         return await self._specify(job, run_id, command, on_start, halt)
 
     async def current_step(self, worktree: Worktree, run_id: str) -> str | None:
-        state = await asyncio.to_thread(_read_state, worktree.path, run_id)
+        state = await _read_state(worktree, run_id, Event())
         if state is None or state["status"] == "completed":
             return None
         step = state.get("current_step_id")
@@ -122,41 +137,30 @@ class SpecKitWorkflowEngine:
             raise MandorError(ErrorCode.RUNNER_UNAVAILABLE, MISSING, retryable=True) from None
         check_version(output)
 
-    async def _place(self, job: EngineJob, worktree: Path, folder: str, halt: Event) -> None:
+    async def _place(self, job: EngineJob, folder: str, halt: Event) -> None:
         """Copy a folder of the project to the worktree, except for files the repository tracks."""
-        git = partial(_git, job, halt)
-        await _exclude(Path(await git("rev-parse", *_COMMON_FOLDER)), f"{_FOLDER}/")
+        git, worktree = partial(_git, job, halt), job.worktree
+        excluded = f"{await git('rev-parse', *_COMMON_FOLDER)}/info/exclude"
+        await _work_on_files(worktree, halt, _HIDE, excluded, f"{_FOLDER}/")
         if await git("diff", "--name-only", "--no-ext-diff", job.base_commit, "--", _WORKFLOWS):
             raise failed(
                 f"{_WORKFLOWS} of the repository was changed, and Spec Kit would run it outside "
-                f"the sandbox of the agents; restore it in {worktree}, then resume"
+                f"the sandbox of the agents; restore it in {worktree.path}, then resume"
             )
-        await _attempt(_remove_links, worktree)
+        await _work_on_files(worktree, halt, _REMOVE_LINKS, _FOLDER, _WORKFLOWS)
         await git("clean", "-ffdxq", "--", _WORKFLOWS)
         tracked = await git("ls-files", "-z", "--", _FOLDER)
         kept = {*tracked.split("\0"), _RUNS}
+        files = await _pack({}, self._project_path, folder, kept)
+        await _work_on_files(worktree, halt, _UNPACK, ".", stdin=files)
 
-        def ignore(source: str, names: list[str]) -> list[str]:
-            inside = Path(source).relative_to(self._project_path)
-            return [name for name in names if (inside / name).as_posix() in kept]
-
-        def copy() -> None:
-            source, target = self._project_path / folder, worktree / folder
-            shutil.copytree(source, target, ignore=ignore, dirs_exist_ok=True)
-
-        await _attempt(copy)
-
-    def _write_definition(self, job: EngineJob) -> Path:
+    async def _write_definition(self, job: EngineJob, halt: Event) -> Path:
         """Write the stored definition where no agent can change it, next to its own files."""
         name, definition = _workflow(job)
-        folder = self._data_path / "workflows" / job.operation_id
-        source = self._project_path / _WORKFLOWS / name
-        if source.is_dir():
-            shutil.copytree(source, folder, dirs_exist_ok=True)
-        folder.mkdir(parents=True, exist_ok=True)
-        file = folder / "workflow.yml"
-        file.write_text(definition, encoding="utf-8")
-        return file
+        files = await _pack({"workflow.yml": definition}, self._project_path / _WORKFLOWS / name)
+        folder = job.worktree.side_path
+        await _work_on_files(job.worktree, halt, _UNPACK, str(folder), stdin=files)
+        return folder / "workflow.yml"
 
     async def _specify(
         self,
@@ -191,12 +195,55 @@ class SpecKitWorkflowEngine:
         raise failed(f"workflow {name} stopped at step {step}: {''.join(reason)}")
 
 
-async def _attempt[**P, T](action: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-    """Change files in a thread. A failure is one of the operation."""
+async def _work_on_files(
+    worktree: Worktree, halt: Event, script: str, *arguments: str, stdin: bytes = b""
+) -> None:
+    code, output = await _run_script(worktree, halt, script, *arguments, stdin=stdin)
+    if code != 0:
+        reason = "".join(output.strip().splitlines()[-1:]) or f"exit code {code}"
+        raise failed(f"cannot prepare the files of Spec Kit: {reason}")
+
+
+async def _run_script(
+    worktree: Worktree, halt: Event, script: str, *arguments: str, stdin: bytes = b""
+) -> tuple[int, str]:
+    request = RunRequest(
+        label="files",
+        command=("sh", "-c", script, "sh", *arguments),
+        env=(),
+        stdin=stdin,
+        timeout_seconds=_FILE_SECONDS,
+        is_work=False,
+    )
+    return await worktree.capture(request, None, halt)
+
+
+async def _pack(
+    texts: Mapping[str, str],
+    base: Path | None = None,
+    folder: str = ".",
+    skip: Collection[str] = (),
+) -> bytes:
+    """Pack the files in `texts`, on top of those in a folder below `base` when it exists."""
+
+    def pack() -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w", dereference=True) as archive:
+            if base and (base / folder).is_dir():
+                archive.add(
+                    base / folder, folder, filter=lambda file: None if file.name in skip else file
+                )
+            for name, text in texts.items():
+                entry = tarfile.TarInfo(name)
+                content = text.encode()
+                entry.size = len(content)
+                archive.addfile(entry, io.BytesIO(content))
+        return buffer.getvalue()
+
     try:
-        return await asyncio.to_thread(action, *args, **kwargs)
+        return await asyncio.to_thread(pack)
     except OSError as error:
-        raise failed(f"cannot prepare the files of Spec Kit: {error}") from error
+        raise failed(f"cannot read the files of Spec Kit: {error}") from error
 
 
 def _workflow(job: EngineJob) -> tuple[str, str]:
@@ -220,16 +267,12 @@ def _verdict_input(job: EngineJob) -> str:
     raise LookupError(f"{job.operation_id} was approved at an unknown step")
 
 
-def _read_state(worktree: Path, run_id: str) -> dict[str, Any] | None:
+async def _read_state(worktree: Worktree, run_id: str, halt: Event) -> dict[str, Any] | None:
     """Read what Spec Kit stored about a run. An agent may have put anything there instead."""
-    path = worktree / _RUNS / run_id / "state.json"
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with open(descriptor, "rb") as file:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                return None
-            state: Any = json.load(file)
-    except (OSError, ValueError, RecursionError):
+        _, output = await _run_script(worktree, halt, _READ, f"{_RUNS}/{run_id}/state.json")
+        state: Any = json.loads(output)
+    except (MandorError, ValueError, RecursionError):
         return None
     if not isinstance(state, dict):
         return None
@@ -237,42 +280,22 @@ def _read_state(worktree: Path, run_id: str) -> dict[str, Any] | None:
     return known if isinstance(known.get("status"), str) else None
 
 
-def _restore_run(worktree: Path, job: EngineJob, state: dict[str, Any]) -> None:
+async def _restore_run(job: EngineJob, state: dict[str, Any], halt: Event) -> None:
     # shortcut: the state itself is believed, so a process that outlived its agent could still
     # change it; keep a copy outside the worktree when agents turn out to leave such processes.
-    folder = worktree / _RUNS / (job.run_id or "")
-    folder.mkdir(parents=True)
-    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    (folder / "workflow.yml").write_text(_workflow(job)[1], encoding="utf-8")
-
-
-def _remove_links(worktree: Path) -> None:
-    """Keep the copy inside the worktree."""
-    for folder in (_FOLDER, _WORKFLOWS):
-        if (worktree / folder).is_symlink():
-            (worktree / folder).unlink()
+    folder = f"{_RUNS}/{job.run_id}"
+    texts = {
+        f"{folder}/state.json": json.dumps(state),
+        f"{folder}/workflow.yml": _workflow(job)[1],
+    }
+    await _work_on_files(job.worktree, halt, _UNPACK, ".", stdin=await _pack(texts))
 
 
 async def _git(job: EngineJob, halt: Event, *arguments: str) -> str:
     code, output, errors = await job.worktree.git(
-        *arguments, timeout_seconds=_GIT_SECONDS, halt=halt
+        *arguments, timeout_seconds=_FILE_SECONDS, halt=halt
     )
     if code != 0:
         reason = "".join(errors.strip().splitlines()[-1:]) or f"exit code {code}"
         raise failed(f"repository {job.repository.name}: git {arguments[0]} failed: {reason}")
     return output.rstrip("\n")
-
-
-async def _exclude(common_folder: Path, pattern: str) -> None:
-    """Hide untracked files from git, in the clone and all its worktrees."""
-
-    def add() -> None:
-        file = common_folder / "info" / "exclude"
-        text = file.read_text(encoding="utf-8", errors="surrogateescape") if file.exists() else ""
-        if pattern in text.splitlines():
-            return
-        file.parent.mkdir(exist_ok=True)
-        with file.open("a", encoding="utf-8") as stream:
-            stream.write(f"{pattern}\n" if text.endswith("\n") or not text else f"\n{pattern}\n")
-
-    await _attempt(add)

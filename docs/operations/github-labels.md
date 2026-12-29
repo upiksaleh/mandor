@@ -49,7 +49,7 @@ You need a mandor that can already [run an agent](first-run.md), and admin acces
      --url=http://127.0.0.1:8000/webhooks/github --secret="$MANDOR_GITHUB_WEBHOOK_SECRET"
    ```
 
-   For daily use, the server needs an address on the internet with HTTPS in front of it. Then add a webhook in the settings of the repository, with the payload URL `https://<your address>/webhooks/github`, the content type `application/json`, the secret, and only the event "Issues".
+   For daily use, [run mandor on a server](run-on-a-server.md) with an address on the internet and HTTPS. Then add a webhook in the settings of the repository, with the payload URL `https://<your address>/webhooks/github`, the content type `application/json`, the secret, and only the event "Issues".
 
 6. Add the label to an issue.
 

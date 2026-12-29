@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from mandor.sdk.check import CheckResult
 from mandor.sdk.repository import RepositorySpec
 
 
@@ -22,6 +23,8 @@ class ProcessIdentity:
 
 
 OnStart = Callable[[ProcessIdentity], Awaitable[None]]
+Probe = Callable[[tuple[str, ...]], tuple[int, str]]
+"""Runs a harmless command the way an agent is run. See `Runner.probe`."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -31,8 +34,10 @@ class RunRequest:
     label: str
     command: tuple[str, ...]
     env: tuple[str, ...]
-    stdin: str
+    stdin: str | bytes
     timeout_seconds: float
+    is_work: bool = True
+    """False for a command that only looks after files. The log of the operation leaves it out."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -57,11 +62,21 @@ class RunReport:
 class Worktree(Protocol):
     """The folder of one operation, with a branch of its own.
 
-    Failures are `RUNNER_EXECUTION_FAILED`; setting `halt` ends a call early.
+    It may belong to another system user, the one agents run as. Then mandor can neither read
+    nor write it, so work on files with commands. Failures are `RUNNER_EXECUTION_FAILED`;
+    setting `halt` ends a call early.
     """
 
     @property
     def path(self) -> Path: ...
+
+    @property
+    def side_path(self) -> Path:
+        """A folder next to the worktree, for files that the sandbox keeps agents from changing.
+
+        It belongs to the same user and may not exist yet.
+        """
+        ...
 
     @property
     def branch(self) -> str: ...
@@ -89,6 +104,14 @@ class Worktree(Protocol):
         """
         ...
 
+    async def push(self, commit: str, *, timeout_seconds: float) -> tuple[int, str, str]:
+        """Send a commit to `origin`, as the branch of the operation and nothing else.
+
+        This uses the credentials of mandor, which agents never get. Returns what
+        `git push --porcelain` does.
+        """
+        ...
+
     async def changes(self, base_commit: str, *, timeout_seconds: float) -> Changes: ...
 
 
@@ -98,6 +121,10 @@ class Runner(Protocol):
     @property
     def name(self) -> str: ...
 
+    def check(self) -> CheckResult | None:
+        """Tell whether this machine has what the runner needs, without changing anything."""
+        ...
+
     async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
         """Create a clean worktree and return the commit it starts from.
 
@@ -106,6 +133,13 @@ class Runner(Protocol):
         ...
 
     def worktree(self, operation_id: str, repository: RepositorySpec) -> Worktree: ...
+
+    def probe(self, command: tuple[str, ...], env: tuple[str, ...] = ()) -> tuple[int, str]:
+        """Run a harmless command the way an agent would be run, outside any worktree.
+
+        Returns its exit code and output. The code is not 0 either when it cannot be run.
+        """
+        ...
 
     async def stop_leftover(self, process: ProcessIdentity, *, interrupt: bool) -> None:
         """Stop what an earlier worker left running. Another process is never touched.

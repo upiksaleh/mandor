@@ -3,7 +3,7 @@ from mandor.sdk import API_VERSION, Plugin, PluginContext
 
 
 def _runner(context: PluginContext) -> LocalRunner:
-    return LocalRunner(context.data_path, context.environment)
+    return LocalRunner(context.data_path, context.environment, run_as=context.run_as)
 
 
 plugin = Plugin(api_version=API_VERSION, runners={"local": _runner})

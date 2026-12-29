@@ -3,7 +3,16 @@
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 
-from mandor.sdk import API_VERSION, EngineJob, OnStart, Plugin, PluginContext, RunRequest, Worktree
+from mandor.sdk import (
+    API_VERSION,
+    EngineJob,
+    OnStart,
+    Plugin,
+    PluginContext,
+    Probe,
+    RunRequest,
+    Worktree,
+)
 
 
 class BuiltinWorkflowEngine:
@@ -16,7 +25,7 @@ class BuiltinWorkflowEngine:
         if workflow is not None:
             raise ValueError("not used by engine builtin")
 
-    def check(self) -> None:
+    def check(self, probe: Probe) -> None:
         return None
 
     async def run(

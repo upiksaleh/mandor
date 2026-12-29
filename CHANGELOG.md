@@ -23,6 +23,7 @@
 - Workflows with several steps and agents run on Spec Kit 1.4.5 or newer. `mandor init` writes the example `feature`, in which a second agent reviews the work and the first corrects it. A failed step can be resumed without repeating the finished ones.
 - An operation can wait for your approval, before it starts or at a gate between two steps. `mandor approval list`, `approve`, and `reject` decide.
 - A label on a GitHub issue can start a workflow that has a `trigger`. `mandor server run` receives the webhooks, and `mandor event list` shows what came of each label, including why nothing did.
+- Agents can run as a system user of their own, set with `run_as` under `runner`. Then they can neither open the database nor use your git credentials. A guide describes how to run all of mandor on a server with systemd.
 - `mandor operation publish` commits the work of an operation and pushes it to `origin` as a branch of its own.
 - A repository in `mandor.yaml` can have a `setup` command that prepares each new worktree.
 - mandor can be installed without keeping a clone, because the database migrations are part of the package.

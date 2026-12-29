@@ -7,7 +7,7 @@ from typing import Protocol
 
 from mandor.sdk.check import CheckResult
 from mandor.sdk.repository import RepositorySpec
-from mandor.sdk.runner import OnStart, Worktree
+from mandor.sdk.runner import OnStart, Probe, Worktree
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -73,8 +73,11 @@ class WorkflowEngine(Protocol):
         """
         ...
 
-    def check(self) -> CheckResult | None:
-        """Tell whether this machine has what the engine needs, without changing anything."""
+    def check(self, probe: Probe) -> CheckResult | None:
+        """Tell whether this machine has what the engine needs, without changing anything.
+
+        Look for commands with `probe`: agents may run as a user who has other ones installed.
+        """
         ...
 
     async def run(

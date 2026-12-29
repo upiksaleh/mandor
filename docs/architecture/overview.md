@@ -26,7 +26,7 @@ A test enforces the table. It keeps two promises:
 
 1. `mandor workflow run`, or an event, calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
 2. The operation is `queued`, or `awaiting_approval` until somebody decides.
-3. The worker claims it with a lease and asks the runner for a git worktree.
+3. The worker claims it with a lease and asks the runner for a git worktree. When agents run as a system user of their own, the worktree belongs to a repository of that user, and mandor only reaches it through commands it runs as that user.
 4. The workflow engine works in that worktree. It ends, fails, or returns a gate, which makes the operation wait for approval again.
 5. The worker stores the outcome. A worker that dies leaves its lease behind, and the next one cleans up.
 6. `mandor operation publish` hands the worktree to a publisher, which pushes it as a branch.

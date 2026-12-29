@@ -21,7 +21,10 @@ uv run ruff check .
 uv run pyright
 uv run pytest
 sh scripts/check-wheel.sh
+sh scripts/check-run-as.sh
 ```
+
+The last one needs Docker: it checks agents that run as another system user, in a container that has one.
 
 ## Where things go
 

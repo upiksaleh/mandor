@@ -78,7 +78,7 @@ class ContractRunner(LocalRunner):
 
     def worktree(self, operation_id: str, repository: RepositorySpec) -> Any:
         real = super().worktree(operation_id, repository)
-        members = ("path", "branch", "run", "capture", "git", "changes")
+        members = ("path", "side_path", "branch", "run", "capture", "git", "changes", "push")
         return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
 

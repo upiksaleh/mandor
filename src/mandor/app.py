@@ -26,7 +26,7 @@ from mandor.core.operations.start import OperationStart
 from mandor.core.projects.service import ProjectService
 from mandor.core.unit_of_work import UnitOfWorkFactory
 from mandor.core.workflows.model import DefinitionLoader, Definitions
-from mandor.doctor import DoctorReport, diagnose
+from mandor.doctor import DoctorReport, diagnose, diagnose_broken
 from mandor.log import open_log
 from mandor.registry import Extensions, LoadedPlugin, extensions, load_plugins
 from mandor.sdk.check import CheckStatus
@@ -103,8 +103,9 @@ class Container:
             config = self.load_config()
             found = _extensions(config)
         except MandorError as error:
-            return diagnose(error, {}, ())
-        return diagnose(config, found.workflow_engines, _event_types(found))
+            return diagnose_broken(error)
+        engines = found.workflow_engines
+        return diagnose(config, found.runners[_RUNNER], engines, _event_types(found))
 
     def load_plugins(self) -> tuple[LoadedPlugin, ...]:
         return load_plugins(self.load_config().enabled_plugins)
@@ -194,7 +195,10 @@ class Container:
 
 def _extensions(config: LoadedConfig) -> Extensions:
     context = PluginContext(
-        data_path=config.data_path, project_path=config.path.parent, environment=os.environ
+        data_path=config.data_path,
+        project_path=config.path.parent,
+        environment=os.environ,
+        run_as=config.run_as,
     )
     return extensions(load_plugins(config.enabled_plugins), context)
 

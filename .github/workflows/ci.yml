@@ -30,3 +30,19 @@ jobs:
       - run: uv run pyright
       - run: uv run pytest
       - run: sh scripts/check-wheel.sh
+
+  # Agents as a system user of their own, with the original sudo and with sudo-rs.
+  other-user:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:26.04"]
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-run-as.sh "$IMAGE"

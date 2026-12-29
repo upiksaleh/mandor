@@ -1,3 +1,4 @@
+import getpass
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,8 @@ def test_validate_does_not_create_the_database(config_file: Path) -> None:
         ("version: 1\n", "", "version"),
         ("version: 1", "version: 2", "version"),
         ("  port: 8000", "  port: 0", "server.port"),
-        ("version: 1", "version: 1\nrunner: {run_as: agent}", "runner.run_as"),
+        ("version: 1", "version: 1\nrunner: {run_as: ''}", "runner.run_as"),
+        ("version: 1", "version: 1\nrunner: {user: agent}", "runner.user"),
         ("sqlite+aiosqlite:///./var/mandor.db", "postgresql://db/mandor", "storage.url"),
         ("sqlite+aiosqlite:///./var/mandor.db", "'sqlite+aiosqlite:///:memory:'", "storage.url"),
     ],
@@ -119,6 +121,23 @@ def test_environment_cannot_grant_a_role(
     monkeypatch.setenv("MANDOR_PROJECTS", '{"evil": {"agents": {"mallory": {"role": "admin"}}}}')
     monkeypatch.setenv("MANDOR_PROJECTS__EXAMPLE__AGENTS__MALLORY__ROLE", "admin")
     assert load_config(config_file).projects == before
+
+
+def test_environment_cannot_change_who_agents_run_as(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MANDOR_RUNNER__RUN_AS", "somebody")
+    assert load_config(config_file).run_as is None
+    config_file.write_text(config_file.read_text() + "runner: {run_as: agent}\n")
+    assert load_config(config_file).run_as == "agent"
+
+
+@pytest.mark.parametrize("name", ["no-such-user", "root", getpass.getuser()])
+def test_unsuitable_user_for_the_agents_is_refused(config_file: Path, name: str) -> None:
+    config_file.write_text(config_file.read_text() + f"runner: {{run_as: {name}}}\n")
+    result = CliRunner().invoke(app, ["--config", str(config_file), "config", "validate"])
+    assert result.exit_code == 1
+    assert result.stderr.startswith("CONFIG_INVALID: runner.run_as: ")
 
 
 def test_relative_paths_start_at_the_file(

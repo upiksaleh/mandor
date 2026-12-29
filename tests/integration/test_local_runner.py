@@ -1,16 +1,19 @@
 import asyncio
 import os
+import pwd
 import signal
 import subprocess
 import sys
 import time
 from asyncio import Event
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from mandor.plugins.local_runner import process as process
 from mandor.plugins.local_runner.runner import LocalRunner
+from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.repository import RepositorySpec
 from mandor.sdk.runner import Halted, ProcessIdentity, RunRequest
@@ -47,9 +50,11 @@ def _repository(clone: Path, default_branch: str = "main") -> RepositorySpec:
     return RepositorySpec("app", "github", "owner/app", "public", default_branch, str(clone))
 
 
-def _runner(clone: Path, **options: float) -> LocalRunner:
+def _runner(clone: Path, grace_seconds: float = 10, fetch_seconds: float = 120) -> LocalRunner:
     environment = {**os.environ, "MANDOR_TOKEN": "secret", "OTHER_SECRET": "secret"}
-    return LocalRunner(clone.parent, environment, **options)
+    return LocalRunner(
+        clone.parent, environment, grace_seconds=grace_seconds, fetch_seconds=fetch_seconds
+    )
 
 
 def _python(source: str, **changes: object) -> RunRequest:
@@ -308,6 +313,39 @@ async def test_only_the_recorded_process_is_stopped(clone: Path) -> None:
     await runner.stop_leftover(ProcessIdentity(other.pid, started), interrupt=False)
     assert await other.wait() == -signal.SIGTERM
     assert await process.started_at(other.pid) is None
+
+
+def test_command_for_another_user_shows_no_value_and_trusts_no_folder_of_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both systems the tests run on have this user, and nobody runs the tests as it.
+    account = pwd.getpwnam("daemon")
+    home = tmp_path / "home"
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: SimpleNamespace(pw_dir=home, pw_uid=account.pw_uid)
+    )
+    tools = {folder: tmp_path / folder for folder in ("home/.local/bin", "real")}
+    for folder in tools.values():
+        folder.mkdir(parents=True)
+        (folder / "sudo").write_text("#!/bin/sh\n")
+        (folder / "sudo").chmod(0o755)
+    user = AgentUser("daemon", {"PATH": str(tools["real"]), "LANG": "C", "OTHER": "x"})
+    assert user.environment == {
+        "PATH": f"{tools['home/.local/bin']}:{tools['real']}",
+        "LANG": "C",
+    }
+    env = {**user.environment, "API_KEY": "hunter2", "HOME": "/elsewhere"}
+    command = user.command(("claude", "-p"), "/work", env)
+    assert command[:6] == (
+        str(tools["real"] / "sudo"),
+        "-n",
+        "-H",
+        "-u",
+        "daemon",
+        "--preserve-env=API_KEY,LANG,PATH",
+    )
+    assert command[-3:] == ("/work", "claude", "-p")
+    assert "hunter2" not in " ".join(command)
 
 
 async def test_start_time_from_ps_identifies_a_process() -> None:
