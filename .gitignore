@@ -1,0 +1,10 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Local deployment: configuration and data of the instance run from a clone
+/mandor.yaml
+/var/
