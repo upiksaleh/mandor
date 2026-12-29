@@ -9,6 +9,7 @@ class IdPrefix(StrEnum):
     AUDIT = "aud"
     CORRELATION = "cor"
     IDEMPOTENCY = "idem"
+    LEASE = "lease"
     OPERATION = "op"
     PROJECT = "prj"
     REGISTRATION = "reg"

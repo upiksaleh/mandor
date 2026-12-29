@@ -108,6 +108,14 @@ def transition_invalid(
     )
 
 
+def operation_not_found(operation_id: str) -> MandorError:
+    return MandorError(
+        ErrorCode.OPERATION_NOT_FOUND,
+        f"no operation {operation_id}",
+        details={"operation": operation_id},
+    )
+
+
 def _event(operation: Operation, from_state: OperationState | None, at: datetime) -> OperationEvent:
     return OperationEvent(
         operation_id=operation.operation_id,

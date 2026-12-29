@@ -4,6 +4,9 @@ from typing import Annotated
 
 import typer
 
+from mandor.application.commands.control_operation import CancelOperation, ResumeOperation
+from mandor.application.ports.runner import RunReport
+from mandor.application.queries.operations import OperationStatus
 from mandor.domain.operations.model import Operation, OperationState
 from mandor.interfaces.cli.context import container_of
 from mandor.interfaces.cli.start import (
@@ -16,6 +19,13 @@ from mandor.interfaces.cli.start import (
 )
 
 operation_app = typer.Typer(help="Start and follow operations.", no_args_is_help=True)
+
+_SHOWN_FILES = 20
+_NEXT = {
+    OperationState.QUEUED: "it starts when `mandor worker run` gets to it",
+    OperationState.SUCCEEDED: "the agent finished without an error; check its work in the worktree",
+    OperationState.FAILED: "fix the cause, then run `mandor operation resume {id}`",
+}
 
 
 @operation_app.command()
@@ -55,13 +65,14 @@ def list_operations(
 
 @operation_app.command()
 def status(ctx: typer.Context, operation: str) -> None:
-    """Show one operation."""
+    """Show one operation, where its work is, and the last output of the agent."""
 
-    async def run() -> Operation:
+    async def run() -> OperationStatus:
         async with container_of(ctx).application() as application:
             return await application.operations.status(operation)
 
-    found = asyncio.run(run())
+    status = asyncio.run(run())
+    found = status.operation
     lines = [
         found.operation_id,
         f"  state: {found.state}",
@@ -73,5 +84,68 @@ def status(ctx: typer.Context, operation: str) -> None:
     ]
     if found.failure:
         retryable = " (retryable)" if found.failure.retryable else ""
-        lines.append(f"  error: {found.failure.code}: {found.failure.message}{retryable}")
+        lines.append(f"  error: {found.failure.code}: {_plain(found.failure.message)}{retryable}")
+    if status.report:
+        lines += _render_report(status.report)
+    if found.state in _NEXT:
+        lines.append(f"  next: {_NEXT[found.state].format(id=found.operation_id)}")
+    if status.report and status.report.output:
+        lines += ["", "last output:", *(f"  {_plain(line)}" for line in status.report.output)]
     typer.echo("\n".join(lines))
+
+
+@operation_app.command()
+def cancel(ctx: typer.Context, operation: str) -> None:
+    """Cancel an operation for good. A running agent is told to stop within 15 seconds."""
+    container = container_of(ctx)
+
+    async def run() -> None:
+        async with container.application() as application:
+            await application.control_operation.cancel(
+                CancelOperation(
+                    operation_id=operation,
+                    requester=container.requester,
+                    correlation_id=container.correlation_id,
+                )
+            )
+
+    asyncio.run(run())
+    typer.echo(f"cancelled {operation}")
+
+
+@operation_app.command()
+def resume(ctx: typer.Context, operation: str) -> None:
+    """Queue a failed operation again. It continues in the same worktree with the same prompt."""
+    container = container_of(ctx)
+
+    async def run() -> None:
+        async with container.application() as application:
+            await application.control_operation.resume(
+                ResumeOperation(
+                    operation_id=operation,
+                    requester=container.requester,
+                    correlation_id=container.correlation_id,
+                )
+            )
+
+    asyncio.run(run())
+    typer.echo(f"queued {operation}")
+
+
+def _render_report(report: RunReport) -> list[str]:
+    lines = [f"  worktree: {report.worktree}", f"  branch: {report.branch}"]
+    if report.changes is None:
+        lines.append("  changes: unknown, because git cannot read the worktree")
+    else:
+        files = report.changes.uncommitted
+        lines.append(f"  commits: {report.changes.commits}")
+        lines.append(f"  uncommitted files: {len(files) or 'none'}")
+        lines += [f"    {_plain(file)}" for file in files[:_SHOWN_FILES]]
+        if len(files) > _SHOWN_FILES:
+            lines.append(f"    and {len(files) - _SHOWN_FILES} more")
+    return [*lines, f"  log: {report.log}"]
+
+
+def _plain(text: str) -> str:
+    """Drop what a terminal would act on instead of show."""
+    return "".join(character for character in text if character.isprintable() or character == "\t")

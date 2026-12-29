@@ -42,6 +42,21 @@ def _stored(config_file: Path) -> tuple[Sequence[Project], Sequence[AuditRecord]
     return asyncio.run(read())
 
 
+async def _migrate_down(path: Path, revision: str) -> None:
+    """Bring the database to the newest revision and from there back to an older one."""
+    config = schema._alembic_config()
+    engine = open_engine(path)
+    async with engine.begin() as connection:
+
+        def migrate(sync: object) -> None:
+            config.attributes["connection"] = sync
+            command.upgrade(config, "head")
+            command.downgrade(config, revision)
+
+        await connection.run_sync(migrate)
+    await engine.dispose()
+
+
 @pytest.fixture
 def migrated(config_file: Path) -> Path:
     _run(config_file, "db", "migrate")
@@ -129,20 +144,7 @@ def test_database_one_revision_behind_is_refused_before_writing(config_file: Pat
     path = load_config(config_file).database_path
     create_database_file(path)
 
-    async def migrate_to_previous() -> None:
-        config = schema._alembic_config()
-        engine = open_engine(path)
-        async with engine.begin() as connection:
-
-            def upgrade(sync: object) -> None:
-                config.attributes["connection"] = sync
-                command.upgrade(config, "head")
-                command.downgrade(config, "-1")
-
-            await connection.run_sync(upgrade)
-        await engine.dispose()
-
-    asyncio.run(migrate_to_previous())
+    asyncio.run(_migrate_down(path, "-1"))
     content = path.read_bytes()
     result = CliRunner().invoke(app, ["--config", str(config_file), "project", "list"])
     assert result.exit_code == 1
@@ -183,3 +185,20 @@ def test_init_writes_a_working_example(tmp_path: Path, monkeypatch: pytest.Monke
     _run(path, "config", "validate")
     _run(path, "db", "migrate")
     assert _run(path, "project", "show", "example").startswith("example (active)\n")
+
+
+def test_stored_repository_survives_the_update_that_adds_setup(migrated: Path) -> None:
+    before = _run(migrated, "project", "list")
+    asyncio.run(_migrate_down(load_config(migrated).database_path, "0005"))
+    _run(migrated, "db", "migrate")
+    assert _run(migrated, "project", "list") == before
+    # The empty setup is no change, so nothing is written again.
+    assert len(_stored(migrated)[1]) == 1
+
+
+def test_setup_of_a_repository_is_stored(migrated: Path) -> None:
+    folder = "working_directory: repos/app\n"
+    text = migrated.read_text().replace(folder, f"{folder}        setup: [make, 'a b']\n")
+    migrated.write_text(text)
+    assert "    setup: make 'a b'\n" in _run(migrated, "project", "show", "example")
+    assert _stored(migrated)[0][0].repositories[0].spec.setup == ("make", "a b")

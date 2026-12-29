@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- Run `mandor db migrate` to add the tables for agents and operations.
+- Run `mandor db migrate` to add the tables for agents, operations, and their runs.
 
 ### Added
 
@@ -15,3 +15,7 @@
 - `mandor agent register`, `list`, and `inspect` keep track of agents, and `mandor project set-default` chooses the project an agent works on when none is named.
 - Workflows, prompts, and agent profiles are files in `.mandor/`. `mandor init` writes examples, `mandor config validate` and `mandor doctor` check them, and `mandor workflow list` and `inspect` show them.
 - `mandor workflow run` and `mandor operation start` queue an operation with a snapshot of its prompt. `mandor operation list`, `mandor operation status`, and `mandor audit show` follow it.
+- `mandor worker run` runs queued operations one at a time, each in a git worktree of its own. `mandor operation status` shows the worktree, the uncommitted files, and the last output of the agent.
+- `mandor operation cancel` stops an operation, and `mandor operation resume` continues a failed one in the same worktree.
+- A repository in `mandor.yaml` can have a `setup` command that prepares each new worktree.
+- `mandor doctor` also checks that a worker runs, that the command of each agent is installed, and that every agent with a role is registered.

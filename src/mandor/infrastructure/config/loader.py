@@ -23,6 +23,11 @@ class LoadedConfig:
     projects: tuple[ProjectDeclaration, ...]
 
     @property
+    def data_path(self) -> Path:
+        """Folder of the database. Worktrees, logs, and the worker lock live next to it."""
+        return self.database_path.parent
+
+    @property
     def definitions_path(self) -> Path:
         return self.path.parent / ".mandor"
 
@@ -110,6 +115,7 @@ def _project(name: str, entry: ProjectEntry, base: Path) -> ProjectDeclaration:
                 role=repository.role,
                 default_branch=repository.default_branch,
                 working_directory=str(base / repository.working_directory),
+                setup=repository.setup,
             )
             for repository_name, repository in sorted(entry.repositories.items())
         ),

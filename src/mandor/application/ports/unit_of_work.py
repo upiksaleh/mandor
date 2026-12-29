@@ -10,6 +10,7 @@ from mandor.domain.operations.model import (
     OperationEvent,
     OperationState,
 )
+from mandor.domain.operations.run import OperationRun
 from mandor.domain.operations.snapshot import IdempotencyRecord, PromptSnapshot
 from mandor.domain.projects.model import Project
 
@@ -51,6 +52,8 @@ class OperationRepository(Protocol):
         """Return the newest operations first."""
         ...
 
+    async def oldest_queued(self) -> Operation | None: ...
+
     async def save(self, change: OperationChange) -> None:
         """Store the new state and its event.
 
@@ -61,6 +64,16 @@ class OperationRepository(Protocol):
     async def events(self, operation_id: str) -> Sequence[OperationEvent]:
         """Return every state change, oldest first."""
         ...
+
+
+class RunRepository(Protocol):
+    async def find(self, operation_id: str) -> OperationRun | None: ...
+
+    async def held(self) -> Sequence[OperationRun]:
+        """Return every run that has a lease, expired or not."""
+        ...
+
+    async def save(self, run: OperationRun) -> None: ...
 
 
 class SnapshotRepository(Protocol):
@@ -106,6 +119,9 @@ class UnitOfWork(Protocol):
 
     @property
     def projects(self) -> ProjectRepository: ...
+
+    @property
+    def runs(self) -> RunRepository: ...
 
     @property
     def snapshots(self) -> SnapshotRepository: ...

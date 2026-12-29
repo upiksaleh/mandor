@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0005
+   revision after: 0007
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.
@@ -43,7 +43,7 @@ mandor project show <project>
 
 `doctor` prints `ok`, `warn`, or `fail` for each check, says how to fix what is wrong, and exits with status 1 when something failed. It never changes anything.
 
-Next, [start an operation](operations.md).
+Next, [run an agent](first-run.md).
 
 ## Configuration
 
@@ -53,4 +53,4 @@ Next, [start an operation](operations.md).
 - A project or repository you remove from the file becomes inactive. Its history stays, but its agents lose their roles.
 - Never put a token or another secret in the file.
 
-The database is readable only by the user who created it. Run every mandor command as that user.
+Worktrees and logs are kept in the folder of the database. The database and the logs are readable only by the user who created them. Run every mandor command as that user.

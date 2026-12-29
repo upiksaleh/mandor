@@ -1,50 +1,6 @@
-# Start an operation
+# Describe workflows, prompts, and agents
 
-An operation is one piece of work for one agent in one repository. At the end of this guide one is queued. Running it needs a worker, which mandor does not have yet.
-
-You need an [installed mandor](install.md) with a project in `mandor.yaml`.
-
-## Steps
-
-1. Register the agent under the name it has in `mandor.yaml`:
-
-   ```console
-   $ mandor agent register claude --client claude-code
-   registered claude
-   ```
-
-   `mandor agent inspect claude` shows its role in each project.
-
-2. Look at the example workflow that `mandor init` wrote:
-
-   ```console
-   $ mandor workflow list
-   implement: prompt implement, role developer
-   ```
-
-3. Write the task in a file and start the workflow. The command prints the ID of the operation:
-
-   ```console
-   $ mandor workflow run implement --project example --input-file task=task.md
-   op_anfxasckzchl
-   ```
-
-   Name the repository with `--repository` when the project has several, and the agent with `--agent` when several have the role. Without `--project`, mandor uses the default project of the agent named with `--agent`; choose it with `mandor project set-default <agent> <project>`.
-
-## Check the result
-
-```console
-$ mandor operation status op_anfxasckzchl
-op_anfxasckzchl
-  state: queued
-  project: example
-  repository: app
-  agent: claude
-  workflow: implement
-  started: 2026-12-29T11:09:11+00:00 by ada
-```
-
-`mandor operation list` shows the 20 newest operations, and `mandor audit show <operation>` everything that happened to one.
+A workflow gives one prompt to one agent. Starting it creates an operation, which is one piece of work in one repository; see [Run an agent](first-run.md). `mandor workflow list` shows the workflows you have, and `mandor workflow inspect <workflow>` the inputs one takes.
 
 The prompt, the inputs, and the command of the agent are stored when the operation starts. Editing the files later does not change it.
 
@@ -89,10 +45,12 @@ These variables exist besides `input`:
 | Key | Meaning |
 | --- | --- |
 | `version` | `1` |
-| `command` | Program and arguments as a list. It receives the prompt on standard input |
-| `env` | Names of additional environment variables to pass on, or `NAME=value`. Never a secret |
+| `command` | Program and arguments as a list, started without a shell. It receives the prompt on standard input |
+| `env` | Names of additional environment variables to pass on, or `NAME=value`. Never a secret. `MANDOR_` variables are not passed on |
 | `timeout_minutes` | How long the agent may run |
 | `instructions` | Text placed before every prompt |
+
+The agent also gets `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TMPDIR`, and `TERM`, and nothing else from the environment of the worker.
 
 ## Describe an agent in more detail
 
@@ -111,4 +69,4 @@ These variables exist besides `input`:
 }
 ```
 
-The manifest gives the agent no rights. Its default project is only used when `mandor.yaml` already gives the agent a role there.
+`mandor agent inspect <agent>` shows it together with the role in each project. The manifest gives the agent no rights. Its default project is only used when `mandor.yaml` already gives the agent a role there.

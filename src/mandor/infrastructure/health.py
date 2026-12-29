@@ -1,16 +1,23 @@
 """Checks of the installation. None of them may write anything."""
 
 import os
+import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 from mandor.application.queries.doctor import CheckResult, CheckStatus, DoctorReport
 from mandor.domain.common.errors import MandorError
+from mandor.domain.workflows.model import Definitions
 from mandor.infrastructure.config.loader import LoadedConfig
 from mandor.infrastructure.filesystem.definitions import load_definitions
 from mandor.infrastructure.persistence.database import FILE_MODE
-from mandor.infrastructure.persistence.schema import MIGRATE_HINT, require_current_schema
+from mandor.infrastructure.persistence.schema import (
+    MIGRATE_HINT,
+    read_agent_names,
+    require_current_schema,
+)
+from mandor.infrastructure.worker_lock import is_worker_alive
 
 _GIT_TIMEOUT_SECONDS = 10
 
@@ -32,24 +39,54 @@ def diagnose(config: LoadedConfig | MandorError) -> DoctorReport:
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            _check_definitions(config),
-            *_check_database(config.database_path),
+            *_check_definitions(config),
+            *_check_database(config),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
+            _check_worker(config.data_path),
         )
     )
 
 
-def _check_definitions(config: LoadedConfig) -> CheckResult:
+def _check_definitions(config: LoadedConfig) -> Iterator[CheckResult]:
     folder = config.definitions_path
     try:
-        load_definitions(folder, config.settings.defaults.workflow_engine)
+        definitions = load_definitions(folder, config.settings.defaults.workflow_engine)
     except MandorError as error:
-        return CheckResult("definitions", CheckStatus.FAIL, error.message)
-    return CheckResult("definitions", CheckStatus.OK, str(folder))
+        yield CheckResult("definitions", CheckStatus.FAIL, error.message)
+        return
+    yield CheckResult("definitions", CheckStatus.OK, str(folder))
+    yield from _check_commands(definitions)
 
 
-def _check_database(path: Path) -> Iterator[CheckResult]:
+def _check_commands(definitions: Definitions) -> Iterator[CheckResult]:
+    for profile in definitions.profiles.values():
+        name, command = f"agent profile {profile.name}", profile.command[0]
+        if "/" in command and not command.startswith("/"):
+            yield CheckResult(name, CheckStatus.OK, f"{command} is looked up in the worktree")
+        elif found := shutil.which(command):
+            yield CheckResult(name, CheckStatus.OK, found)
+        else:
+            # Not a failure: the examples cover agents that need not be installed.
+            yield CheckResult(
+                name,
+                CheckStatus.WARN,
+                f"command {command} was not found; install it or correct the profile",
+            )
+
+
+def _check_worker(data_path: Path) -> CheckResult:
+    if is_worker_alive(data_path):
+        return CheckResult("worker", CheckStatus.OK, "running")
+    return CheckResult(
+        "worker",
+        CheckStatus.WARN,
+        "not running, so operations stay queued; run `mandor worker run`",
+    )
+
+
+def _check_database(config: LoadedConfig) -> Iterator[CheckResult]:
+    path = config.database_path
     try:
         mode = path.stat().st_mode & 0o777
     except FileNotFoundError:
@@ -78,6 +115,22 @@ def _check_database(path: Path) -> Iterator[CheckResult]:
         yield CheckResult("database revision", CheckStatus.FAIL, error.message)
     else:
         yield CheckResult("database revision", CheckStatus.OK, "up to date")
+        yield from _check_registrations(config)
+
+
+def _check_registrations(config: LoadedConfig) -> Iterator[CheckResult]:
+    registered = read_agent_names(config.database_path)
+    with_role = {member.agent for project in config.projects for member in project.memberships}
+    for agent in sorted(with_role):
+        if agent in registered:
+            yield CheckResult(f"agent {agent}", CheckStatus.OK, "registered")
+        else:
+            yield CheckResult(
+                f"agent {agent}",
+                CheckStatus.WARN,
+                f"has a role but is not registered; "
+                f"run `mandor agent register {agent} --client <client>`",
+            )
 
 
 def _check_git() -> CheckResult:

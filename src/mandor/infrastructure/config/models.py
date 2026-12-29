@@ -46,6 +46,13 @@ class PluginsSettings(Section):
 class RunnerSettings(Section):
     run_as: Text | None = None
 
+    @field_validator("run_as")
+    @classmethod
+    def _is_not_supported(cls, value: str | None) -> None:
+        # Ignoring it would run agents with more rights than the operator believes.
+        if value is not None:
+            raise ValueError("not supported yet; leave it empty")
+
 
 class Settings(BaseSettings):
     """Deployment settings. Environment variables may override them."""
@@ -71,6 +78,7 @@ class RepositoryEntry(Section):
     role: Text
     default_branch: Text
     working_directory: Text
+    setup: tuple[Text, ...] = ()
 
 
 class AgentEntry(Section):

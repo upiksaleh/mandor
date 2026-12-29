@@ -2,6 +2,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from alembic import command
 from alembic.config import Config
@@ -61,17 +62,25 @@ def require_current_schema(path: Path) -> None:
 
 def read_revision(path: Path) -> str | None:
     """Read the revision of an existing file without creating, locking, or changing anything."""
+    if not _read_only(path, "SELECT 1 FROM sqlite_master WHERE name = 'alembic_version'"):
+        return None
+    rows = _read_only(path, "SELECT version_num FROM alembic_version")
+    return rows[0][0] if rows else None
+
+
+def read_agent_names(path: Path) -> set[str]:
+    """Read the registered agents of an up-to-date database without changing anything."""
+    return {name for (name,) in _read_only(path, "SELECT name FROM agent_clients")}
+
+
+def _read_only(path: Path, query: str) -> list[Any]:
     # Opening a WAL database read-only still creates `-wal` and `-shm`. Without a `-wal` file
     # the main file is complete, so it can be opened as immutable, which creates nothing.
     has_wal = path.with_name(f"{path.name}-wal").exists()
     uri = f"{path.absolute().as_uri()}?{'mode=ro' if has_wal else 'immutable=1'}"
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:
-            table = "SELECT 1 FROM sqlite_master WHERE name = 'alembic_version'"
-            if connection.execute(table).fetchone() is None:
-                return None
-            row = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-            return row and row[0]
+            return connection.execute(query).fetchall()
     except sqlite3.DatabaseError as error:
         raise MandorError(
             ErrorCode.CONFIG_INVALID, f"cannot read database {path}: {error}"

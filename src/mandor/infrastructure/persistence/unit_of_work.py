@@ -17,6 +17,7 @@ from mandor.domain.operations.model import (
     OperationState,
     transition_invalid,
 )
+from mandor.domain.operations.run import OperationRun
 from mandor.domain.operations.snapshot import IdempotencyRecord, PromptSnapshot
 from mandor.domain.projects.model import Membership, Project
 from mandor.domain.repositories.model import RepositoryBinding, RepositorySpec
@@ -27,6 +28,7 @@ from mandor.infrastructure.persistence.tables import (
     IdempotencyKeyRow,
     OperationEventRow,
     OperationRow,
+    OperationRunRow,
     ProjectMembershipRow,
     ProjectRow,
     PromptSnapshotRow,
@@ -129,6 +131,15 @@ class SqlOperationRepository:
             query = query.where(OperationRow.state == state)
         return [_to_operation(row) for row in await self._session.scalars(query.limit(limit))]
 
+    async def oldest_queued(self) -> Operation | None:
+        row = await self._session.scalar(
+            select(OperationRow)
+            .where(OperationRow.state == OperationState.QUEUED)
+            .order_by(OperationRow.created_at, OperationRow.operation_id)
+            .limit(1)
+        )
+        return _to_operation(row) if row else None
+
     async def save(self, change: OperationChange) -> None:
         operation, event = change.operation, change.event
         failure = operation.failure
@@ -206,6 +217,28 @@ def _to_operation(row: OperationRow) -> Operation:
         revision=row.revision,
         failure=failure,
     )
+
+
+class SqlRunRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def find(self, operation_id: str) -> OperationRun | None:
+        row = await self._session.get(OperationRunRow, operation_id)
+        return _to_run(row) if row else None
+
+    async def held(self) -> Sequence[OperationRun]:
+        rows = await self._session.scalars(
+            select(OperationRunRow).where(OperationRunRow.lease_token.is_not(None))
+        )
+        return [_to_run(row) for row in rows]
+
+    async def save(self, run: OperationRun) -> None:
+        await self._session.merge(OperationRunRow(**asdict(run)))
+
+
+def _to_run(row: OperationRunRow) -> OperationRun:
+    return OperationRun(**{field.name: getattr(row, field.name) for field in fields(OperationRun)})
 
 
 class SqlSnapshotRepository:
@@ -293,6 +326,7 @@ def _to_project(row: ProjectRow) -> Project:
                     role=binding.role,
                     default_branch=binding.default_branch,
                     working_directory=binding.working_directory,
+                    setup=tuple(binding.setup),
                 ),
             )
             for binding in row.repositories
@@ -312,6 +346,7 @@ class SqlUnitOfWork:
         self.idempotency = SqlIdempotencyKeys(self._session)
         self.operations = SqlOperationRepository(self._session)
         self.projects = SqlProjectRepository(self._session)
+        self.runs = SqlRunRepository(self._session)
         self.snapshots = SqlSnapshotRepository(self._session)
 
     async def __aenter__(self) -> Self:

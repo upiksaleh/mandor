@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from mandor.infrastructure.worker_lock import hold_worker_lock
 from mandor.interfaces.cli.app import app
 
 
@@ -34,13 +35,23 @@ def installed(config_file: Path) -> Path:
     subprocess.run(["git", "init", "--quiet", clone], check=True)
     result = CliRunner().invoke(app, ["--config", str(config_file), "db", "migrate"])
     assert result.exit_code == 0
+    profiles = config_file.parent / ".mandor" / "agent-profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "claude-vps.yaml").write_text("version: 1\ncommand: [git]\ntimeout_minutes: 1\n")
+    register = ["agent", "register", "claude-vps", "--client", "claude-code"]
+    result = CliRunner().invoke(app, ["--config", str(config_file), *register])
+    assert result.exit_code == 0
     return config_file
 
 
 def test_complete_installation_is_healthy(installed: Path) -> None:
-    exit_code, checks = _doctor(installed)
+    with hold_worker_lock(installed.parent / "var"):
+        exit_code, checks = _doctor(installed)
     assert exit_code == 0
     assert set(checks) == {
+        "agent claude-vps",
+        "agent profile claude-vps",
+        "worker",
         "config",
         "definitions",
         "database file",
@@ -119,3 +130,16 @@ def test_missing_git_is_reported_once(
 def test_git_environment_does_not_mislead(installed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_DIR", "/nonexistent")
     assert _doctor(installed)[0] == 0
+
+
+def test_gaps_that_keep_work_waiting_are_warnings(installed: Path) -> None:
+    config = installed.read_text()
+    installed.write_text(config + "      codex:\n        role: reviewer\n")
+    profile = installed.parent / ".mandor" / "agent-profiles" / "claude-vps.yaml"
+    profile.write_text("version: 1\ncommand: [absent-agent]\ntimeout_minutes: 1\n")
+    exit_code, checks = _doctor(installed)
+    assert exit_code == 0
+    assert checks["worker"].startswith("warn not running")
+    assert checks["agent codex"].startswith("warn has a role but is not registered")
+    assert checks["agent claude-vps"] == "ok registered"
+    assert checks["agent profile claude-vps"].startswith("warn command absent-agent was not found")

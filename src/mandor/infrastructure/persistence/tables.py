@@ -122,6 +122,20 @@ class OperationEventRow(Base):
     occurred_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
+class OperationRunRow(Base):
+    __tablename__ = "operation_runs"
+
+    operation_id: Mapped[str] = mapped_column(
+        ForeignKey("operations.operation_id"), primary_key=True
+    )
+    lease_token: Mapped[str | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    base_commit: Mapped[str | None]
+    setup_done: Mapped[bool]
+    pid: Mapped[int | None]
+    process_started: Mapped[str | None]
+
+
 class PromptSnapshotRow(Base):
     __tablename__ = "prompt_snapshots"
 
@@ -178,6 +192,7 @@ class RepositoryBindingRow(Base):
     role: Mapped[str]
     default_branch: Mapped[str]
     working_directory: Mapped[str]
+    setup: Mapped[list[str]] = mapped_column(JSON)
     active: Mapped[bool]
 
 

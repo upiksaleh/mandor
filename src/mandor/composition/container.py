@@ -1,16 +1,22 @@
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from mandor.adapters.runners.local import LocalRunner
 from mandor.application.commands.bootstrap_config import BootstrapConfig
 from mandor.application.handlers.agents import RegisterAgentHandler, SetDefaultProjectHandler
 from mandor.application.handlers.bootstrap_config import BootstrapConfigHandler
+from mandor.application.handlers.control_operation import ControlOperationHandler
 from mandor.application.handlers.start_operation import StartOperationHandler
+from mandor.application.orchestration.leases import OperationLeases
+from mandor.application.orchestration.worker import Worker
 from mandor.application.ports.clock import Clock
 from mandor.application.ports.ids import IdGenerator
+from mandor.application.ports.unit_of_work import UnitOfWorkFactory
 from mandor.application.queries.agents import AgentQueries
 from mandor.application.queries.doctor import DoctorReport
 from mandor.application.queries.operations import OperationQueries
@@ -26,6 +32,7 @@ from mandor.infrastructure.config.skeleton import write_skeleton
 from mandor.infrastructure.filesystem.definitions import load_definitions
 from mandor.infrastructure.health import diagnose
 from mandor.infrastructure.ids import RandomIdGenerator
+from mandor.infrastructure.observability.logging import open_log
 from mandor.infrastructure.os_user import current_os_user
 from mandor.infrastructure.persistence.database import open_engine
 from mandor.infrastructure.persistence.schema import (
@@ -34,6 +41,7 @@ from mandor.infrastructure.persistence.schema import (
     require_current_schema,
 )
 from mandor.infrastructure.persistence.unit_of_work import SqlUnitOfWork
+from mandor.infrastructure.worker_lock import hold_worker_lock
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +49,7 @@ class Application:
     """The services an interface may call once the database is ready."""
 
     agents: AgentQueries
+    control_operation: ControlOperationHandler
     operations: OperationQueries
     projects: ProjectQueries
     register_agent: RegisterAgentHandler
@@ -88,6 +97,39 @@ class Container:
 
     @asynccontextmanager
     async def application(self) -> AsyncIterator[Application]:
+        async with self._database() as (config, unit_of_work):
+            yield Application(
+                agents=AgentQueries(unit_of_work),
+                control_operation=ControlOperationHandler(unit_of_work, self.clock, self.ids),
+                operations=OperationQueries(unit_of_work, _runner(config)),
+                projects=ProjectQueries(unit_of_work),
+                register_agent=RegisterAgentHandler(unit_of_work, self.clock, self.ids),
+                set_default_project=SetDefaultProjectHandler(unit_of_work, self.clock, self.ids),
+                start_operation=StartOperationHandler(
+                    unit_of_work,
+                    lambda: asyncio.to_thread(_load_definitions, config),
+                    self.clock,
+                    self.ids,
+                ),
+            )
+
+    @asynccontextmanager
+    async def worker(self) -> AsyncIterator[Worker]:
+        """Hold the worker lock for as long as the worker is used."""
+        async with self._database() as (config, unit_of_work):
+            with hold_worker_lock(config.data_path):
+                runner = _runner(config)
+                leases = OperationLeases(
+                    unit_of_work,
+                    self.clock,
+                    self.ids,
+                    requester=self.requester,
+                    runner=runner.name,
+                )
+                yield Worker(leases, runner, open_log())
+
+    @asynccontextmanager
+    async def _database(self) -> AsyncIterator[tuple[LoadedConfig, UnitOfWorkFactory]]:
         """Open the database and bring the stored projects in line with the config file."""
         config = self.load_config()
         require_current_schema(config.database_path)
@@ -101,21 +143,13 @@ class Container:
                     correlation_id=self.correlation_id,
                 )
             )
-            yield Application(
-                agents=AgentQueries(unit_of_work),
-                operations=OperationQueries(unit_of_work),
-                projects=ProjectQueries(unit_of_work),
-                register_agent=RegisterAgentHandler(unit_of_work, self.clock, self.ids),
-                set_default_project=SetDefaultProjectHandler(unit_of_work, self.clock, self.ids),
-                start_operation=StartOperationHandler(
-                    unit_of_work,
-                    lambda: asyncio.to_thread(_load_definitions, config),
-                    self.clock,
-                    self.ids,
-                ),
-            )
+            yield config, unit_of_work
         finally:
             await engine.dispose()
+
+
+def _runner(config: LoadedConfig) -> LocalRunner:
+    return LocalRunner(config.data_path, os.environ)
 
 
 def _load_definitions(config: LoadedConfig) -> Definitions:

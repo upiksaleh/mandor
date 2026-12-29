@@ -1,12 +1,24 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from mandor.application.ports.runner import Runner, RunReport
 from mandor.application.ports.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.domain.audit.model import AuditRecord
-from mandor.domain.common.errors import ErrorCode, MandorError
-from mandor.domain.operations.model import Operation, OperationEvent, OperationState
+from mandor.domain.operations.model import (
+    Operation,
+    OperationEvent,
+    OperationState,
+    operation_not_found,
+)
 
 LIST_LIMIT = 20
+
+
+@dataclass(frozen=True, slots=True)
+class OperationStatus:
+    operation: Operation
+    report: RunReport | None
+    """Missing until the operation has a worktree."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,8 +29,9 @@ class OperationHistory:
 
 
 class OperationQueries:
-    def __init__(self, unit_of_work: UnitOfWorkFactory) -> None:
+    def __init__(self, unit_of_work: UnitOfWorkFactory, runner: Runner) -> None:
         self._unit_of_work = unit_of_work
+        self._runner = runner
 
     async def list(
         self, project: str | None = None, state: OperationState | None = None
@@ -27,9 +40,16 @@ class OperationQueries:
         async with self._unit_of_work() as uow:
             return await uow.operations.latest(LIST_LIMIT, project=project, state=state)
 
-    async def status(self, operation_id: str) -> Operation:
+    async def status(self, operation_id: str) -> OperationStatus:
         async with self._unit_of_work() as uow:
-            return await _find(uow, operation_id)
+            operation = await _find(uow, operation_id)
+            run = await uow.runs.find(operation_id)
+            project = await uow.projects.find(operation.project)
+        if run is None or run.base_commit is None or project is None:
+            return OperationStatus(operation, None)
+        repository = project.repository(operation.repository)
+        report = await self._runner.report(operation_id, repository, run.base_commit)
+        return OperationStatus(operation, report)
 
     async def history(self, operation_id: str) -> OperationHistory:
         async with self._unit_of_work() as uow:
@@ -43,9 +63,5 @@ class OperationQueries:
 async def _find(uow: UnitOfWork, operation_id: str) -> Operation:
     operation = await uow.operations.find(operation_id)
     if operation is None:
-        raise MandorError(
-            ErrorCode.OPERATION_NOT_FOUND,
-            f"no operation {operation_id}",
-            details={"operation": operation_id},
-        )
+        raise operation_not_found(operation_id)
     return operation

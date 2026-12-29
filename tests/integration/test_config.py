@@ -46,6 +46,7 @@ def test_validate_does_not_create_the_database(config_file: Path) -> None:
         ("version: 1\n", "", "version"),
         ("version: 1", "version: 2", "version"),
         ("  port: 8000", "  port: 0", "server.port"),
+        ("version: 1", "version: 1\nrunner: {run_as: agent}", "runner.run_as"),
         ("sqlite+aiosqlite:///./var/mandor.db", "postgresql://db/mandor", "storage.url"),
         ("sqlite+aiosqlite:///./var/mandor.db", "'sqlite+aiosqlite:///:memory:'", "storage.url"),
     ],

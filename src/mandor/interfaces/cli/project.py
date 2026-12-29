@@ -1,4 +1,5 @@
 import asyncio
+import shlex
 from collections.abc import Sequence
 
 import typer
@@ -65,6 +66,8 @@ def _render(project: Project) -> str:
             f"    default branch: {spec.default_branch}",
             f"    working directory: {spec.working_directory}",
         ]
+        if spec.setup:
+            lines.append(f"    setup: {shlex.join(spec.setup)}")
     lines += [f"  agent {member.agent}: {member.role}" for member in project.memberships]
     return "\n".join(lines)
 

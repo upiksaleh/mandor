@@ -11,6 +11,8 @@ class RepositorySpec:
     role: str
     default_branch: str
     working_directory: str
+    setup: tuple[str, ...] = ()
+    """Command that prepares a new worktree before the agent starts."""
 
 
 @dataclass(frozen=True, slots=True)

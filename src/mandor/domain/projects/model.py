@@ -35,6 +35,10 @@ class Project:
     def role_of(self, agent: str) -> str | None:
         return next((member.role for member in self.memberships if member.agent == agent), None)
 
+    def repository(self, name: str) -> RepositorySpec:
+        """Return a repository an operation refers to. Bindings are never removed."""
+        return next(binding.spec for binding in self.repositories if binding.spec.name == name)
+
     def deactivated(self) -> "Project":
         """Keep the project for history, but take away every role in it."""
         return replace(
