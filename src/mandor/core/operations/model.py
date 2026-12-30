@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -190,9 +190,13 @@ class OperationRepository(Protocol):
     async def find(self, operation_id: str) -> Operation | None: ...
 
     async def latest(
-        self, limit: int, *, project: str | None = None, state: OperationState | None = None
+        self,
+        limit: int,
+        *,
+        projects: Collection[str] | None = None,
+        state: OperationState | None = None,
     ) -> Sequence[Operation]:
-        """Return the newest operations first."""
+        """Return the newest operations first, of all projects when none are named."""
         ...
 
     async def oldest_queued(self) -> Operation | None: ...

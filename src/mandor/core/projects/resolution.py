@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from mandor.core.agents.model import AgentClient, agent_not_registered
+from mandor.core.caller import Caller
 from mandor.core.projects.model import Project, RepositoryBinding
 from mandor.sdk.errors import ErrorCode, MandorError
 
@@ -32,25 +33,45 @@ def resolve_target(
         named = agents.get(request.agent)
         if named is None:
             raise agent_not_registered(request.agent)
-    project = _project(request, named, projects)
+    project = resolve_project(request.project, named, projects)
     agent = _agent(request.role, named, project, agents)
     return Target(project, _repository(request.repository, project), agent)
 
 
-def _project(
-    request: TargetRequest, agent: AgentClient | None, projects: Mapping[str, Project]
+def resolve_project(
+    name: str | None, agent: AgentClient | None, projects: Mapping[str, Project]
 ) -> Project:
-    name = request.project or (agent and agent.default_project)
+    """Return the named project, or else the default one of the agent."""
+    name = name or (agent and agent.default_project)
     if not name:
         # A named repository is no hint: several projects may use the same one.
-        raise MandorError(
-            ErrorCode.PROJECT_CONTEXT_REQUIRED,
-            "name a project, or an agent that has a default project",
-        )
+        message = "name a project, or an agent that has a default project"
+        known: list[str] = []
+        if agent:
+            known = [p.name for p in projects.values() if p.role_of(agent.name)]
+            message = f"name a project: {agent.name} has a role in {', '.join(known) or 'none'}"
+        raise MandorError(ErrorCode.PROJECT_CONTEXT_REQUIRED, message, details={"projects": known})
     project = projects.get(name)
     if project is None or not project.active:
         raise project_not_active(name)
     return project
+
+
+def require_role(project: Project | None, caller: Caller) -> None:
+    """Refuse an agent without a role in the project. Operators may see all of them."""
+    if caller.agent is None:
+        return
+    if project is None or project.role_of(caller.agent) is None:
+        raise no_role(caller.agent)
+
+
+def no_role(agent: str) -> MandorError:
+    # Without the name of the project, which the agent may not even know.
+    return MandorError(
+        ErrorCode.PROJECT_ACCESS_DENIED,
+        f"agent {agent} has no role in this project",
+        details={"agent": agent},
+    )
 
 
 def _agent(

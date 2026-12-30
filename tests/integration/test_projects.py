@@ -2,18 +2,16 @@ import asyncio
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
-from alembic import command
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
 from mandor.config.loader import load_config
 from mandor.core.audit import AuditRecord
 from mandor.core.projects.model import Project
-from mandor.storage import schema as schema
 from mandor.storage.database import create_database_file, open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 
@@ -40,21 +38,6 @@ def _stored(config_file: Path) -> tuple[Sequence[Project], Sequence[AuditRecord]
         return stored
 
     return asyncio.run(read())
-
-
-async def _migrate_down(path: Path, revision: str) -> None:
-    """Bring the database to the newest revision and from there back to an older one."""
-    config = schema._alembic_config()
-    engine = open_engine(path)
-    async with engine.begin() as connection:
-
-        def migrate(sync: object) -> None:
-            config.attributes["connection"] = sync
-            command.upgrade(config, "head")
-            command.downgrade(config, revision)
-
-        await connection.run_sync(migrate)
-    await engine.dispose()
 
 
 @pytest.fixture
@@ -140,11 +123,13 @@ def test_unknown_project_is_reported(migrated: Path) -> None:
     assert result.stderr.startswith("PROJECT_NOT_FOUND: ")
 
 
-def test_database_one_revision_behind_is_refused_before_writing(config_file: Path) -> None:
+def test_database_one_revision_behind_is_refused_before_writing(
+    config_file: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
     path = load_config(config_file).database_path
     create_database_file(path)
 
-    asyncio.run(_migrate_down(path, "-1"))
+    migrate_down(path, "-1")
     content = path.read_bytes()
     result = CliRunner().invoke(app, ["--config", str(config_file), "project", "list"])
     assert result.exit_code == 1
@@ -190,9 +175,11 @@ def test_init_writes_a_working_example(tmp_path: Path, monkeypatch: pytest.Monke
     assert _run(path, "project", "show", "example").startswith("example (active)\n")
 
 
-def test_stored_repository_survives_the_update_that_adds_setup(migrated: Path) -> None:
+def test_stored_repository_survives_the_update_that_adds_setup(
+    migrated: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
     before = _run(migrated, "project", "list")
-    asyncio.run(_migrate_down(load_config(migrated).database_path, "0005"))
+    migrate_down(load_config(migrated).database_path, "0005")
     _run(migrated, "db", "migrate")
     assert _run(migrated, "project", "list") == before
     # The empty setup is no change, so nothing is written again.

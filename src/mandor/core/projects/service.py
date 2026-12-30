@@ -1,6 +1,6 @@
 import json
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
@@ -8,8 +8,17 @@ from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.core.projects.model import Project, ProjectDeclaration, reconcile
+from mandor.core.projects.resolution import no_role, resolve_project
 from mandor.core.unit_of_work import UnitOfWorkFactory
 from mandor.sdk.errors import ErrorCode, MandorError
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectContext:
+    """A project, and what the agent that asked is in it."""
+
+    project: Project
+    role: str
 
 
 class ProjectService:
@@ -31,6 +40,17 @@ class ProjectService:
                 ErrorCode.PROJECT_NOT_FOUND, f"no project named {name}", details={"project": name}
             )
         return project
+
+    async def context(self, agent: str, name: str | None = None) -> ProjectContext:
+        """Return the named project, or else the default one of the agent."""
+        async with self._unit_of_work() as uow:
+            client = await uow.agents.find(agent)
+            projects = {project.name: project for project in await uow.projects.list()}
+        project = resolve_project(name, client, projects)
+        role = project.role_of(agent)
+        if role is None:
+            raise no_role(agent)
+        return ProjectContext(project, role)
 
     async def bootstrap(
         self, declared_projects: Sequence[ProjectDeclaration], caller: Caller

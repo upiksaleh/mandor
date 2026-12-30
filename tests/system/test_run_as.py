@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -221,6 +222,22 @@ def test_agent_works_as_the_other_user_without_any_credentials(site: Installatio
     assert not [name for name in environment if name.startswith("MANDOR")]
     assert "  uncommitted files: 4\n" in site.status(operation)
     assert _snapshot(site.clone) == before
+
+
+def test_server_shows_the_work_of_the_other_user(site: Installation, start_server: Any) -> None:
+    # git runs as the other user in its worktree, now started by the server.
+    operation = site.start()
+    assert site.work(operation) == "succeeded"
+    token = site.run("agent", "register", "claude", "--new-token").split()[-1]
+    _, address = start_server(site.folder / "mandor.yaml")
+    answer = httpx.get(
+        f"{address}/api/v1/operations/{operation}/result",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    found = answer.json()
+    assert (found["worktree"], found["commits"]) == (site.worktree(operation), 0)
+    assert found["uncommitted"] == ["?? result"]
 
 
 def test_agent_can_neither_read_the_database_nor_approve(site: Installation) -> None:

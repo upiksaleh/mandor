@@ -8,9 +8,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from structlog.typing import FilteringBoundLogger
+
 from mandor.config.definitions import load_definitions
 from mandor.config.loader import LoadedConfig, load_config
-from mandor.config.manifest import parse_manifest
+from mandor.config.manifest import MANIFEST_SCHEMA, parse_manifest
 from mandor.config.skeleton import write_skeleton
 from mandor.core.agents.model import AgentManifest
 from mandor.core.agents.service import AgentService
@@ -116,22 +118,7 @@ class Container:
     @asynccontextmanager
     async def application(self) -> AsyncGenerator[Application]:
         async with self._database() as (config, unit_of_work):
-            found = _extensions(config)
-            runner = found.runners[_RUNNER]
-            operations = OperationQueries(unit_of_work, runner, found.workflow_engines)
-            parts = (unit_of_work, self.clock, self.ids)
-            yield Application(
-                agents=AgentService(*parts),
-                approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
-                events=self._events(config, unit_of_work),
-                operation_control=OperationControl(*parts),
-                operation_publish=OperationPublish(
-                    unit_of_work, runner, found.publishers[_PUBLISHER], self.clock, self.ids
-                ),
-                operation_start=self._operation_start(config, unit_of_work),
-                operations=operations,
-                projects=ProjectService(*parts),
-            )
+            yield self._application(config, unit_of_work, _extensions(config))
 
     @asynccontextmanager
     async def worker(self) -> AsyncGenerator[Worker]:
@@ -157,16 +144,39 @@ class Container:
         from mandor.server.http import HttpServer, create_app, listen
 
         async with self._database() as (config, unit_of_work):
-            sources = _extensions(config).event_sources
-            for source in sources.values():
-                found = source.check()
-                if found.status is CheckStatus.FAIL:
-                    raise MandorError(ErrorCode.CONFIG_INVALID, found.message)
-            log = open_log()
-            events = self._events(config, unit_of_work)
+            found, log = _extensions(config), open_log()
+            await _check_sources(config, found, log)
+            application = self._application(config, unit_of_work, found)
+            app = create_app(
+                application,
+                found.event_sources,
+                self.ids,
+                log,
+                parse_manifest,
+                MANIFEST_SCHEMA,
+            )
             settings = config.settings.server
             with closing(listen(settings.host, settings.port)) as listener:
-                yield HttpServer(create_app(events, sources, self.ids, log), listener, log)
+                yield HttpServer(app, listener, log)
+
+    def _application(
+        self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, found: Extensions
+    ) -> Application:
+        runner = found.runners[_RUNNER]
+        operations = OperationQueries(unit_of_work, runner, found.workflow_engines)
+        parts = (unit_of_work, self.clock, self.ids)
+        return Application(
+            agents=AgentService(*parts),
+            approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
+            events=self._events(config, unit_of_work),
+            operation_control=OperationControl(*parts),
+            operation_publish=OperationPublish(
+                unit_of_work, runner, found.publishers[_PUBLISHER], self.clock, self.ids
+            ),
+            operation_start=self._operation_start(config, unit_of_work),
+            operations=operations,
+            projects=ProjectService(*parts),
+        )
 
     def _operation_start(
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory
@@ -205,6 +215,20 @@ def _extensions(config: LoadedConfig) -> Extensions:
 
 def _event_types(found: Extensions) -> set[str]:
     return {name for source in found.event_sources.values() for name in source.event_types}
+
+
+async def _check_sources(
+    config: LoadedConfig, found: Extensions, log: FilteringBoundLogger
+) -> None:
+    """Refuse to start when the events a workflow waits for would all be turned away."""
+    for name, source in found.event_sources.items():
+        result = source.check()
+        if result.status is not CheckStatus.FAIL:
+            continue
+        workflows = (await _loader(config)()).workflows.values()
+        if any(rule.trigger and rule.trigger.event in source.event_types for rule in workflows):
+            raise MandorError(ErrorCode.CONFIG_INVALID, result.message)
+        log.warning("webhooks_refused", source=name, reason=result.message)
 
 
 def _loader(config: LoadedConfig) -> DefinitionLoader:

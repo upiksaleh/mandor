@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, fields
 
 from sqlalchemy import insert, select, update
@@ -34,13 +34,17 @@ class SqlOperationRepository:
         return _to_operation(row) if row else None
 
     async def latest(
-        self, limit: int, *, project: str | None = None, state: OperationState | None = None
+        self,
+        limit: int,
+        *,
+        projects: Collection[str] | None = None,
+        state: OperationState | None = None,
     ) -> Sequence[Operation]:
         query = select(OperationRow).order_by(
             OperationRow.created_at.desc(), OperationRow.operation_id
         )
-        if project is not None:
-            query = query.where(OperationRow.project == project)
+        if projects is not None:
+            query = query.where(OperationRow.project.in_(projects))
         if state is not None:
             query = query.where(OperationRow.state == state)
         return [_to_operation(row) for row in await self._session.scalars(query.limit(limit))]

@@ -18,6 +18,10 @@ class ManifestEntry(Section):
     default_project: Text | None = None
 
 
+MANIFEST_SCHEMA = ManifestEntry.model_json_schema()
+"""For whoever has to write a manifest."""
+
+
 def parse_manifest(content: bytes) -> AgentManifest:
     try:
         entry = ManifestEntry.model_validate_json(content)

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from mandor.core.agents.model import (
     AgentClient,
@@ -13,6 +13,7 @@ from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.ids import IdGenerator, IdPrefix
+from mandor.core.projects.model import Project
 from mandor.core.projects.resolution import project_not_active
 from mandor.core.unit_of_work import UnitOfWorkFactory
 from mandor.sdk.errors import ErrorCode, MandorError
@@ -24,6 +25,15 @@ class AgentDetails:
     roles: tuple[tuple[str, str], ...]
     """Pairs of project and role."""
     registrations: Sequence[AgentRegistration]
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredAgent:
+    client: AgentClient
+    roles: tuple[tuple[str, str], ...]
+    """Pairs of project and role."""
+    token: str | None = field(default=None, repr=False)
+    """Only there when it was made just now. Nobody can look it up later."""
 
 
 class AgentService:
@@ -41,40 +51,41 @@ class AgentService:
             client = await uow.agents.find(name)
             if client is None:
                 raise agent_not_registered(name)
-            projects = await uow.projects.list()
-            roles = tuple((p.name, role) for p in projects if (role := p.role_of(name)))
+            roles = _roles(name, await uow.projects.list())
             return AgentDetails(client, roles, await uow.agents.registrations(name))
 
-    async def register(
-        self, name: str, manifest: AgentManifest, caller: Caller
-    ) -> AgentRegistration:
+    async def register(self, name: str, manifest: AgentManifest, caller: Caller) -> RegisteredAgent:
         """Register an agent, or replace the manifest of a registered one.
 
-        A default project without a role there is refused, not an error.
+        A default project without a role there is refused, not an error. An agent without a
+        token gets one. Nothing is written when nothing is new.
         """
         now = self._clock.now()
         async with self._unit_of_work() as uow:
+            roles = _roles(name, await uow.projects.list())
             requested = manifest.default_project
-            project = await uow.projects.find(requested) if requested else None
-            granted = project is not None and project.role_of(name) is not None
+            granted = requested in dict(roles)
             current = await uow.agents.find(name)
             kept = current.default_project if current else None
-            await uow.agents.save(
-                AgentClient(
-                    name=name,
+            client = AgentClient(
+                name=name, manifest=manifest, default_project=requested if granted else kept
+            )
+            token = None if await uow.agents.has_token(name) else self._ids.token()
+            if client == current and token is None:
+                return RegisteredAgent(client, roles)
+            await uow.agents.save(client)
+            if token:
+                await uow.agents.set_token(name, digest(token.encode()))
+            uow.agents.add_registration(
+                AgentRegistration(
+                    registration_id=self._ids.new(IdPrefix.REGISTRATION),
+                    agent=name,
+                    registered_at=now,
+                    requester=caller.requester,
                     manifest=manifest,
-                    default_project=requested if granted else kept,
+                    default_project_granted=granted,
                 )
             )
-            registration = AgentRegistration(
-                registration_id=self._ids.new(IdPrefix.REGISTRATION),
-                agent=name,
-                registered_at=now,
-                requester=caller.requester,
-                manifest=manifest,
-                default_project_granted=granted,
-            )
-            uow.agents.add_registration(registration)
             answer = "granted" if granted else "refused: no role there"
             uow.audit.add(
                 AuditRecord(
@@ -87,11 +98,45 @@ class AgentService:
                     agent=name,
                     project=requested if granted else None,
                     input_reference=digest(json.dumps(asdict(manifest), sort_keys=True).encode()),
+                    input_summary="with a new token" if token else None,
                     policy_decision=f"default project {answer}" if requested else None,
                 )
             )
             await uow.commit()
-        return registration
+        return RegisteredAgent(client, roles, token)
+
+    async def replace_token(self, name: str, caller: Caller) -> str:
+        """Return a new token for an agent. The old one stops working at once."""
+        token = self._ids.token()
+        async with self._unit_of_work() as uow:
+            if await uow.agents.find(name) is None:
+                raise agent_not_registered(name)
+            await uow.agents.set_token(name, digest(token.encode()))
+            uow.audit.add(
+                AuditRecord(
+                    audit_id=self._ids.new(IdPrefix.AUDIT),
+                    occurred_at=self._clock.now(),
+                    requester=caller.requester,
+                    command="replace_agent_token",
+                    result="succeeded",
+                    correlation_id=caller.correlation_id,
+                    agent=name,
+                )
+            )
+            await uow.commit()
+        return token
+
+    async def authenticate(self, token: str) -> AgentClient:
+        """Find out which agent a token belongs to."""
+        async with self._unit_of_work() as uow:
+            agent = await uow.agents.find_by_token(digest(token.encode()))
+        if agent is None:
+            raise MandorError(
+                ErrorCode.AUTHENTICATION_REQUIRED,
+                "the token of an agent is missing or not valid; "
+                "`mandor agent register <agent> --new-token` prints a new one",
+            )
+        return agent
 
     async def set_default_project(self, name: str, project_name: str, caller: Caller) -> None:
         async with self._unit_of_work() as uow:
@@ -123,3 +168,7 @@ class AgentService:
                 )
             )
             await uow.commit()
+
+
+def _roles(agent: str, projects: Sequence[Project]) -> tuple[tuple[str, str], ...]:
+    return tuple((p.name, role) for p in projects if (role := p.role_of(agent)))

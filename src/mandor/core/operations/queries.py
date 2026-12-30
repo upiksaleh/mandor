@@ -3,18 +3,37 @@ from dataclasses import dataclass
 
 from mandor.core.approvals.model import Approval
 from mandor.core.audit import AuditRecord
+from mandor.core.caller import Caller
 from mandor.core.events.model import WorkItem
 from mandor.core.operations.model import (
     Operation,
     OperationEvent,
     OperationState,
+    PromptSnapshot,
     operation_not_found,
 )
+from mandor.core.projects.resolution import require_role
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.runner import Runner, RunReport
 from mandor.sdk.workflow_engine import StepOutput, WorkflowEngine
 
 LIST_LIMIT = 20
+
+
+@dataclass(frozen=True, slots=True)
+class OperationOverview:
+    """What is known about an operation without looking at its worktree."""
+
+    operation: Operation
+    approval: Approval | None
+    """The one the operation waits for."""
+    work_item: WorkItem | None
+
+
+@dataclass(frozen=True, slots=True)
+class OperationPrompt:
+    operation: Operation
+    snapshot: PromptSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +57,8 @@ class OperationHistory:
 
 
 class OperationQueries:
+    """Answers operators about every operation, and agents about those of their projects."""
+
     def __init__(
         self,
         unit_of_work: UnitOfWorkFactory,
@@ -49,21 +70,38 @@ class OperationQueries:
         self._engines = engines
 
     async def list(
-        self, project: str | None = None, state: OperationState | None = None
-    ) -> Sequence[Operation]:
+        self, caller: Caller, project: str | None = None, state: OperationState | None = None
+    ) -> Sequence[OperationOverview]:
         """Return the newest operations first."""
         async with self._unit_of_work() as uow:
-            return await uow.operations.latest(LIST_LIMIT, project=project, state=state)
+            names = None if project is None else {project}
+            if caller.agent is not None:
+                own = {p.name for p in await uow.projects.list() if p.role_of(caller.agent)}
+                names = own if names is None else names & own
+            found = await uow.operations.latest(LIST_LIMIT, projects=names, state=state)
+            return [await _overview(uow, operation) for operation in found]
 
-    async def status(self, operation_id: str) -> OperationStatus:
+    async def overview(self, operation_id: str, caller: Caller) -> OperationOverview:
         async with self._unit_of_work() as uow:
-            operation = await _find(uow, operation_id)
+            return await _overview(uow, await _find(uow, operation_id, caller))
+
+    async def prompt(self, operation_id: str, caller: Caller) -> OperationPrompt:
+        async with self._unit_of_work() as uow:
+            operation = await _find(uow, operation_id, caller)
+            snapshot = await uow.snapshots.find(operation_id)
+        if snapshot is None:
+            raise LookupError(f"{operation_id} was started without a snapshot")
+        return OperationPrompt(operation, snapshot)
+
+    async def status(self, operation_id: str, caller: Caller) -> OperationStatus:
+        """Look at the worktree as well, which takes longer than an overview."""
+        async with self._unit_of_work() as uow:
+            operation = await _find(uow, operation_id, caller)
+            overview = await _overview(uow, operation)
             run = await uow.runs.find(operation_id)
             snapshot = await uow.snapshots.find(operation_id)
             project = await uow.projects.find(operation.project)
-            waits = operation.state is OperationState.AWAITING_APPROVAL
-            approval = await uow.approvals.latest(operation_id) if waits else None
-            work_item = await uow.work_items.find(operation.work_item_id or "")
+        approval, work_item = overview.approval, overview.work_item
         if run is None or run.base_commit is None or project is None:
             return OperationStatus(operation, None, approval, work_item=work_item)
         repository = project.repository(operation.repository)
@@ -78,17 +116,27 @@ class OperationQueries:
             )
         return OperationStatus(operation, report, approval, step, work_item, outputs)
 
-    async def history(self, operation_id: str) -> OperationHistory:
+    async def history(self, operation_id: str, caller: Caller) -> OperationHistory:
         async with self._unit_of_work() as uow:
-            operation = await _find(uow, operation_id)
+            operation = await _find(uow, operation_id, caller)
             events = await uow.operations.events(operation_id)
             records = await uow.audit.of_operation(operation_id)
         entries = sorted([*events, *records], key=lambda entry: entry.occurred_at)
         return OperationHistory(operation, tuple(entries))
 
 
-async def _find(uow: UnitOfWork, operation_id: str) -> Operation:
+async def _find(uow: UnitOfWork, operation_id: str, caller: Caller) -> Operation:
     operation = await uow.operations.find(operation_id)
     if operation is None:
         raise operation_not_found(operation_id)
+    require_role(await uow.projects.find(operation.project), caller)
     return operation
+
+
+async def _overview(uow: UnitOfWork, operation: Operation) -> OperationOverview:
+    waits = operation.state is OperationState.AWAITING_APPROVAL
+    return OperationOverview(
+        operation,
+        await uow.approvals.latest(operation.operation_id) if waits else None,
+        await uow.work_items.find(operation.work_item_id) if operation.work_item_id else None,
+    )

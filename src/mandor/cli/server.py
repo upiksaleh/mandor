@@ -18,7 +18,7 @@ async def serve(container: Container) -> None:
         await server.run()
 
 
-server_app = typer.Typer(help="Receive events over HTTP.", no_args_is_help=True)
+server_app = typer.Typer(help="Answer agents and receive webhooks.", no_args_is_help=True)
 
 
 @server_app.callback()
@@ -28,5 +28,5 @@ def _group() -> None:
 
 @server_app.command()
 def run(ctx: typer.Context) -> None:
-    """Receive webhooks until interrupted. Logs go to standard error."""
+    """Answer agents over HTTP, and receive webhooks. Logs go to standard error."""
     asyncio.run(serve(container_of(ctx)))

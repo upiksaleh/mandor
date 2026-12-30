@@ -52,7 +52,11 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
    ```console
    $ mandor agent register claude --client claude-code
    registered claude
+   its token, which mandor cannot show again:
+   mandor_...
    ```
+
+   You need the token only to [let the agent ask mandor](connect-an-agent.md) later, and can replace it then.
 
 3. Start the worker in a second terminal and leave it running. It runs one operation at a time and logs to standard error:
 

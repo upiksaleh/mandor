@@ -5,6 +5,7 @@
 ### Upgrade notes
 
 - Run `mandor db migrate` to add the tables for agents, operations, their runs, approvals, and events.
+- An agent that is already registered gets a token with `mandor agent register <agent> --new-token`. It only needs one to ask mandor by itself.
 - An agent profile whose `env` names a `MANDOR_` variable is refused now. It was never passed on.
 - Install mandor again if you installed it from a clone with `--editable`, because the command starts in another module now: `uv tool install --editable --reinstall <path to the clone>`.
 - `plugins.enabled` names the plugins that run in addition to the built-in ones. It had no effect before, and a name that is not installed is refused now.
@@ -24,6 +25,7 @@
 - An operation can wait for your approval, before it starts or at a gate between two steps. `mandor approval list`, `approve`, and `reject` decide.
 - A label on a GitHub issue can start a workflow that has a `trigger`. `mandor server run` receives the webhooks, and `mandor event list` shows what came of each label, including why nothing did.
 - Agents can run as a system user of their own, set with `run_as` under `runner`. Then they can neither open the database nor use your git credentials. A guide describes how to run all of mandor on a server with systemd.
+- Agents can ask mandor by themselves, with a token that `mandor agent register` prints: over MCP with five tools, or over HTTP. They see the projects they have a role in, and the state, prompt, and result of the operations there. They cannot change any of it.
 - `mandor operation publish` commits the work of an operation and pushes it to `origin` as a branch of its own.
 - A repository in `mandor.yaml` can have a `setup` command that prepares each new worktree.
 - mandor can be installed without keeping a clone, because the database migrations are part of the package.

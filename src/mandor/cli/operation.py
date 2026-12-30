@@ -15,7 +15,7 @@ from mandor.cli.start import (
 )
 from mandor.cli.terminal import plain
 from mandor.core.operations.model import Operation, OperationState
-from mandor.core.operations.queries import OperationStatus
+from mandor.core.operations.queries import OperationOverview, OperationStatus
 from mandor.sdk.publisher import Published
 from mandor.sdk.runner import RunReport
 from mandor.sdk.workflow_engine import StepOutput
@@ -55,15 +55,17 @@ def list_operations(
 ) -> None:
     """Show the 20 newest operations: ID, state, project, workflow, agent, and start time."""
 
-    async def run() -> Sequence[Operation]:
-        async with container_of(ctx).application() as application:
-            return await application.operations.list(project, state)
+    container = container_of(ctx)
+
+    async def run() -> Sequence[OperationOverview]:
+        async with container.application() as application:
+            return await application.operations.list(container.caller, project, state)
 
     lines = [
         f"{operation.operation_id}  {operation.state:<17}  {operation.project}  "
         f"{operation.workflow}  {operation.agent}  "
         f"{operation.created_at.isoformat(timespec='seconds')}"
-        for operation in asyncio.run(run())
+        for operation in (overview.operation for overview in asyncio.run(run()))
     ]
     typer.echo("\n".join(lines) or "no operations")
 
@@ -71,10 +73,11 @@ def list_operations(
 @operation_app.command()
 def status(ctx: typer.Context, operation: str) -> None:
     """Show one operation, where its work is, and what its agents answered."""
+    container = container_of(ctx)
 
     async def run() -> OperationStatus:
-        async with container_of(ctx).application() as application:
-            return await application.operations.status(operation)
+        async with container.application() as application:
+            return await application.operations.status(operation, container.caller)
 
     status = asyncio.run(run())
     found = status.operation

@@ -79,6 +79,7 @@ class AgentClientRow(Base):
     name: Mapped[str] = mapped_column(primary_key=True)
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
     default_project: Mapped[str | None] = mapped_column(ForeignKey("projects.name"))
+    token_digest: Mapped[str | None] = mapped_column(index=True, unique=True)
 
 
 class AgentRegistrationRow(Base):

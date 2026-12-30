@@ -1,5 +1,6 @@
 """The HTTP server, with the real event source of GitHub behind it."""
 
+import asyncio
 import contextlib
 import hashlib
 import hmac
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,12 @@ from typer.testing import CliRunner
 
 from mandor.app import Container
 from mandor.cli.main import app
+from mandor.config.manifest import MANIFEST_SCHEMA, parse_manifest
 from mandor.log import open_log
 from mandor.plugins.github.webhooks import GitHubWebhooks
 from mandor.sdk import PluginContext
 from mandor.server.http import BODY_LIMIT, create_app
 
-MANDOR = Path(sys.executable).parent / "mandor"
 PAYLOAD = (Path(__file__).parents[1] / "fixtures" / "github" / "issues-labeled.json").read_bytes()
 SECRET = "a long and random secret"
 
@@ -70,7 +71,9 @@ async def client(ready: Path, log: io.StringIO) -> AsyncGenerator[httpx.AsyncCli
         sources = {"github": GitHubWebhooks(context)}
         with contextlib.redirect_stderr(log):
             logger = open_log()
-        server = create_app(application.events, sources, container.ids, logger)
+        server = create_app(
+            application, sources, container.ids, logger, parse_manifest, MANIFEST_SCHEMA
+        )
         transport = httpx.ASGITransport(app=server)
         async with httpx.AsyncClient(transport=transport, base_url="http://mandor") as client:
             yield client
@@ -133,15 +136,17 @@ async def test_unreadable_event_is_refused(
     assert await _stored(ready) == 0
 
 
-async def test_nothing_else_is_offered(client: httpx.AsyncClient) -> None:
-    for method, path in (
-        ("POST", "/webhooks/gitlab"),
-        ("GET", "/docs"),
-        ("GET", "/openapi.json"),
-        ("GET", "/"),
-    ):
-        assert (await client.request(method, path)).status_code == 404
+async def test_nothing_else_is_offered(ready: Path, client: httpx.AsyncClient) -> None:
+    assert (await client.post("/webhooks/gitlab")).status_code == 404
     assert (await client.get("/webhooks/github")).status_code == 405
+    registered = await asyncio.to_thread(
+        _run, ready, "agent", "register", "claude-vps", "--client", "claude-code"
+    )
+    agent = {"Authorization": f"Bearer {registered.split()[-1]}"}
+    for path in ("/docs", "/redoc", "/openapi.json", "/"):
+        # Without a token, nobody even learns what is missing.
+        assert (await client.get(path)).status_code == 401
+        assert (await client.get(path, headers=agent)).status_code == 404
 
 
 async def test_secret_and_content_stay_out_of_logs_and_answers(
@@ -157,27 +162,9 @@ async def test_secret_and_content_stay_out_of_logs_and_answers(
         assert SECRET.encode() not in file.read_bytes()
 
 
-def _free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        return listener.getsockname()[1]
-
-
 @pytest.fixture
-def server(ready: Path) -> Iterator[tuple[subprocess.Popen[str], str]]:
-    """A server in a process of its own, and its address."""
-    port = _free_port()
-    environment = {
-        **os.environ,
-        "MANDOR_GITHUB_WEBHOOK_SECRET": SECRET,
-        "MANDOR_SERVER__PORT": str(port),
-    }
-    command = [MANDOR, "--config", ready, "server", "run"]
-    process = subprocess.Popen(command, env=environment, stderr=subprocess.PIPE, text=True)
-    assert process.stderr is not None
-    assert json.loads(process.stderr.readline())["event"] == "server_started"
-    yield process, f"http://127.0.0.1:{port}"
-    process.kill()
-    process.communicate()
+def server(ready: Path, start_server: Any) -> tuple[subprocess.Popen[str], str]:
+    return start_server(ready, MANDOR_GITHUB_WEBHOOK_SECRET=SECRET)
 
 
 def _post(address: str) -> int:
@@ -204,13 +191,50 @@ def test_server_ends_cleanly(
     assert not list((ready.parent / "var").glob("mandor.db-*"))
 
 
-def test_server_refuses_to_start_without_a_secret(
+def test_server_needs_the_secret_when_a_workflow_waits_for_a_label(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = config_file.parent / ".mandor"
+    (folder / "workflow-rules").mkdir(parents=True)
+    (folder / "prompts").mkdir()
+    (folder / "prompts" / "hello.md").write_text("---\nversion: 1\n---\nhello\n")
+    rule = folder / "workflow-rules" / "hello.yaml"
+    rule.write_text("version: 1\nprompt: hello\nrole: developer\napproval: none\n")
+    _run(config_file, "db", "migrate")
+    run = ["--config", str(config_file), "server", "run"]
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        # An occupied port ends the server right after this check.
+        port = listener.getsockname()[1]
+        monkeypatch.setenv("MANDOR_SERVER__PORT", str(port))
+        warning, error, *_ = CliRunner().invoke(app, run).stderr.splitlines()
+        assert json.loads(warning)["event"] == "webhooks_refused"
+        assert json.loads(warning)["reason"].startswith("MANDOR_GITHUB_WEBHOOK_SECRET is not set")
+        assert error.startswith(f"CONFIG_INVALID: cannot listen on 127.0.0.1, port {port}")
+
+        with rule.open("a") as file:
+            file.write("trigger: {event: github.issues.labeled, label: go}\n")
+        refused = CliRunner().invoke(app, run)
+        assert refused.exit_code == 1
+        assert refused.stderr.startswith("CONFIG_INVALID: MANDOR_GITHUB_WEBHOOK_SECRET is not set")
+
+
+async def test_webhook_is_refused_while_there_is_no_secret(
     ready: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("MANDOR_GITHUB_WEBHOOK_SECRET")
-    result = CliRunner().invoke(app, ["--config", str(ready), "server", "run"])
-    assert result.exit_code == 1
-    assert result.stderr.startswith("CONFIG_INVALID: MANDOR_GITHUB_WEBHOOK_SECRET is not set")
+    context = PluginContext(data_path=ready.parent, project_path=ready.parent, environment={})
+    async with Container(ready).application() as application:
+        sources = {"github": GitHubWebhooks(context)}
+        ids = Container(ready).ids
+        server = create_app(application, sources, ids, open_log(), parse_manifest, MANIFEST_SCHEMA)
+        transport = httpx.ASGITransport(app=server)
+        async with httpx.AsyncClient(transport=transport, base_url="http://mandor") as client:
+            unsigned = {**_signed(PAYLOAD)}
+            empty = hmac.new(b"", PAYLOAD, hashlib.sha256).hexdigest()
+            for signature in (unsigned["X-Hub-Signature-256"], f"sha256={empty}"):
+                headers = {**unsigned, "X-Hub-Signature-256": signature}
+                answer = await client.post("/webhooks/github", content=PAYLOAD, headers=headers)
+                assert answer.status_code == 401
+    assert await _stored(ready) == 0
 
 
 def test_occupied_port_is_named(ready: Path) -> None:
@@ -225,7 +249,7 @@ def test_occupied_port_is_named(ready: Path) -> None:
 def test_other_commands_do_not_load_the_server() -> None:
     source = (
         "import sys; from mandor.cli.main import app; import mandor.app; "
-        "print([name for name in ('fastapi', 'uvicorn') if name in sys.modules])"
+        "print([name for name in ('fastapi', 'fastmcp', 'uvicorn') if name in sys.modules])"
     )
     done = subprocess.run([sys.executable, "-c", source], capture_output=True, text=True)
     assert done.stdout == "[]\n"

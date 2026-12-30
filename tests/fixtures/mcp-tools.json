@@ -1,0 +1,548 @@
+{
+  "mandor_bootstrap": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "additionalProperties": false,
+          "properties": {
+            "protocol_version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "client": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "models": {
+              "default": [],
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reasoning_efforts": {
+              "default": [],
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cloud": {
+              "default": false,
+              "type": "boolean"
+            },
+            "runners": {
+              "default": [],
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "environment": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "default_project": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "protocol_version",
+            "client"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "manifest"
+      ]
+    },
+    "output": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "default_project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projects": {
+          "items": {
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "role"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "default_project",
+        "projects"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  "mandor_project_context": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "output": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "external_ref": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "default_branch": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "provider",
+              "external_ref",
+              "role",
+              "default_branch"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "role",
+        "repositories"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "mandor_operation_status": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "output": {
+      "properties": {
+        "operations": {
+          "items": {
+            "properties": {
+              "operation_id": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "requested",
+                  "authorized",
+                  "planned",
+                  "awaiting_approval",
+                  "queued",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "agent": {
+                "type": "string"
+              },
+              "workflow": {
+                "type": "string"
+              },
+              "created_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "work_item": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "external_ref": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "external_ref",
+                      "title",
+                      "url"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "failure": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "retryable": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "message",
+                      "retryable"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "approval_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "operation_id",
+              "state",
+              "project",
+              "repository",
+              "agent",
+              "workflow",
+              "created_at",
+              "work_item",
+              "failure",
+              "approval_id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "operations"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "mandor_prompt_context": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    },
+    "output": {
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "prompt_digest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id",
+        "project",
+        "repository",
+        "agent",
+        "workflow",
+        "prompt",
+        "prompt_digest"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  "mandor_operation_result": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    },
+    "output": {
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "requested",
+            "authorized",
+            "planned",
+            "awaiting_approval",
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commits": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uncommitted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "uncommitted_total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "items": {
+            "properties": {
+              "step": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "is_cut": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "step",
+              "text",
+              "is_cut"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation_id",
+        "state",
+        "failure",
+        "worktree",
+        "branch",
+        "commits",
+        "uncommitted",
+        "uncommitted_total",
+        "output",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+}

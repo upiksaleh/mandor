@@ -1,33 +1,51 @@
-"""The HTTP side of mandor. So far it only receives webhooks."""
+"""The HTTP side of mandor: webhooks from elsewhere, and requests of agents."""
 
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from structlog.typing import FilteringBoundLogger
 
-from mandor.core.events.service import EventService
+from mandor.app import Application
+from mandor.core.agents.model import AgentManifest
 from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import EventSource
+from mandor.server.agent_requests import AgentRequests
+from mandor.server.api import agent_api, caller_of
+from mandor.server.errors import answer_with
+from mandor.server.gate import WEBHOOKS, TokenGate
+from mandor.server.library_log import libraries_log_to
+from mandor.server.mcp import add_tools
+from mandor.version import VERSION
 
 BODY_LIMIT = 25 * 1024 * 1024
 _SHUTDOWN_SECONDS = 10
-_STATUS = {ErrorCode.AUTHENTICATION_REQUIRED: 401, ErrorCode.EVENT_INVALID: 400}
 
 
 def create_app(
-    events: EventService,
+    application: Application,
     sources: Mapping[str, EventSource],
     ids: IdGenerator,
     log: FilteringBoundLogger,
+    read_manifest: Callable[[bytes], AgentManifest],
+    manifest_schema: Mapping[str, Any],
 ) -> FastAPI:
     # What the server offers is not for everybody to read.
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="mandor", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TokenGate, agents=application.agents, ids=ids, log=log)
+    requests = AgentRequests(application, read_manifest, log)
+    app.include_router(agent_api(requests))
+    add_tools(app, requests, manifest_schema)
 
-    @app.post("/webhooks/{source}")
+    @app.exception_handler(MandorError)
+    async def refuse(request: Request, error: MandorError) -> JSONResponse:
+        return answer_with(error, caller_of(request).correlation_id)
+
+    @app.post(WEBHOOKS + "{source}")
     async def receive(source: str, request: Request) -> JSONResponse:
         """Store an event and answer. Deciding what comes of it is up to the worker."""
         if source not in sources:
@@ -41,11 +59,10 @@ def create_app(
             incoming = sources[source].receive(request.headers, body)
         except MandorError as error:
             bound.warning("webhook_refused", error=error.code, reason=error.message)
-            status = 413 if body is None else _STATUS.get(error.code, 500)
-            return JSONResponse(_describe(error, correlation_id), status)
+            return answer_with(error, correlation_id, status=413 if body is None else None)
         if incoming is None:
             return JSONResponse({"event_id": None})
-        event = await events.receive(source, incoming, correlation_id)
+        event = await application.events.receive(source, incoming, correlation_id)
         if event is None:
             return JSONResponse({"event_id": None})
         bound.info("event_received", event_id=event.event_id, event_type=event.event_type)
@@ -62,16 +79,6 @@ async def _read(request: Request) -> bytes | None:
         if len(body) > BODY_LIMIT:
             return None
     return bytes(body)
-
-
-def _describe(error: MandorError, correlation_id: str) -> dict[str, object]:
-    return {
-        "code": error.code,
-        "message": error.message,
-        "details": error.details,
-        "retryable": error.retryable,
-        "correlation_id": correlation_id,
-    }
 
 
 def listen(host: str, port: int) -> socket.socket:
@@ -99,11 +106,13 @@ class HttpServer:
             self._app,
             log_config=None,
             access_log=False,
-            lifespan="off",
+            # The other modes go on without MCP when it cannot start.
+            lifespan="on",
             server_header=False,
             timeout_graceful_shutdown=_SHUTDOWN_SECONDS,
         )
         host, port = self._listener.getsockname()[:2]
         self._log.info("server_started", host=host, port=port)
-        await uvicorn.Server(config).serve(sockets=[self._listener])
+        with libraries_log_to(self._log):
+            await uvicorn.Server(config).serve(sockets=[self._listener])
         self._log.info("server_stopped")

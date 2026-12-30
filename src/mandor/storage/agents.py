@@ -25,9 +25,24 @@ class SqlAgentRepository:
         return _to_agent(row) if row else None
 
     async def save(self, agent: AgentClient) -> None:
+        # merge() only changes the columns it is given, so the token survives.
         await self._session.merge(AgentClientRow(**asdict(agent)))
         # Nothing tells the session that a registration needs its agent to be written first.
         await self._session.flush()
+
+    async def find_by_token(self, token_digest: str) -> AgentClient | None:
+        row = await self._session.scalar(
+            select(AgentClientRow).where(AgentClientRow.token_digest == token_digest)
+        )
+        return _to_agent(row) if row else None
+
+    async def has_token(self, name: str) -> bool:
+        row = await self._session.get(AgentClientRow, name)
+        return row is not None and row.token_digest is not None
+
+    async def set_token(self, name: str, token_digest: str) -> None:
+        row = await self._session.get_one(AgentClientRow, name)
+        row.token_digest = token_digest
 
     def add_registration(self, registration: AgentRegistration) -> None:
         self._session.add(AgentRegistrationRow(**asdict(registration)))

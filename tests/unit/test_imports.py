@@ -18,7 +18,18 @@ ALLOWED = {
     "config": {"core", "sdk", "pydantic", "pydantic_settings", "sqlalchemy"},
     "plugins": {"sdk", "pydantic", "yaml"},
     "cli": {"app", "core", "sdk", "version", "typer"},
-    "server": {"core", "sdk", "fastapi", "structlog", "uvicorn"},
+    "server": {
+        "app",
+        "core",
+        "sdk",
+        "version",
+        "fastapi",
+        "fastmcp",
+        "pydantic",
+        "starlette",
+        "structlog",
+        "uvicorn",
+    },
 }
 
 

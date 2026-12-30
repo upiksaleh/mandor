@@ -38,10 +38,11 @@ def approve(
     yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
 ) -> None:
     """Show what would be approved, ask for confirmation, and let the operation go on."""
+    container = container_of(ctx)
 
     async def run() -> ApprovalReview:
-        async with container_of(ctx).application() as application:
-            return await application.approvals.review(approval)
+        async with container.application() as application:
+            return await application.approvals.review(approval, container.caller)
 
     review = asyncio.run(run())
     operation = review.operation

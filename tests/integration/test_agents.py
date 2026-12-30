@@ -1,16 +1,22 @@
 import asyncio
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.loader import load_config
+from mandor.config.manifest import parse_manifest
 from mandor.core.agents.model import AgentClient, AgentRegistration
 from mandor.core.audit import AuditRecord
+from mandor.core.caller import agent_caller
+from mandor.core.digest import digest
+from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 
@@ -63,6 +69,25 @@ def _stored(config_file: Path, agent: str = AGENT) -> Stored:
         return stored
 
     return asyncio.run(read())
+
+
+def _token(output: str) -> str:
+    [token] = re.findall(r"^mandor_[\w-]{43}$", output, re.M)
+    return token
+
+
+def _owner(config_file: Path, token: str) -> str:
+    async def run() -> str:
+        async with Container(config_file).application() as application:
+            return (await application.agents.authenticate(token)).name
+
+    return asyncio.run(run())
+
+
+def _is_refused(config_file: Path, token: str) -> bool:
+    with pytest.raises(MandorError) as caught:
+        _owner(config_file, token)
+    return caught.value.code is ErrorCode.AUTHENTICATION_REQUIRED
 
 
 @pytest.fixture
@@ -155,7 +180,85 @@ def test_unknown_agent_cannot_be_inspected(migrated: Path) -> None:
     assert _refused(migrated, "agent", "inspect", "absent") == "AGENT_NOT_REGISTERED"
 
 
-@pytest.mark.parametrize("options", [(), ("--client", "codex", "--manifest", __file__)])
+@pytest.mark.parametrize(
+    "options",
+    [(), ("--client", "codex", "--manifest", __file__), ("--client", "codex", "--new-token")],
+)
 def test_register_needs_exactly_one_description(migrated: Path, options: tuple[str, ...]) -> None:
     result = _invoke(migrated, "agent", "register", AGENT, *options)
     assert result.exit_code == 2
+
+
+def test_token_is_printed_once_and_outlives_a_new_manifest(migrated: Path) -> None:
+    token = _token(_run(migrated, "agent", "register", AGENT, "--client", "claude-code"))
+    assert _owner(migrated, token) == AGENT
+    assert "mandor_" not in _run(migrated, "agent", "register", AGENT, "--client", "codex")
+    assert _owner(migrated, token) == AGENT
+
+
+def test_new_token_replaces_the_old_one_and_nothing_else(migrated: Path) -> None:
+    old = _token(_register(migrated, AGENT, MANIFEST).stdout)
+    before = _stored(migrated)
+    new = _token(_run(migrated, "agent", "register", AGENT, "--new-token"))
+    assert _is_refused(migrated, old)
+    assert _owner(migrated, new) == AGENT
+    agent, history, records = _stored(migrated)
+    assert (agent, history) == before[:2]
+    assert [record.command for record in records] == ["register_agent", "replace_agent_token"]
+
+
+def test_new_token_needs_a_registered_agent(migrated: Path) -> None:
+    refused = _refused(migrated, "agent", "register", "absent", "--new-token")
+    assert refused == "AGENT_NOT_REGISTERED"
+    assert _stored(migrated, "absent") == (None, [], [])
+
+
+def test_agent_registered_before_there_were_tokens_gets_one(
+    migrated: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
+    _register(migrated, AGENT, MANIFEST)
+    migrate_down(load_config(migrated).database_path, "0010")
+    _run(migrated, "db", "migrate")
+    token = _token(_register(migrated, AGENT, MANIFEST).stdout)
+    assert _owner(migrated, token) == AGENT
+
+
+@pytest.mark.parametrize("wrong", ["", "mandor_", f"mandor_{'x' * 43}"])
+def test_only_the_token_itself_proves_who_an_agent_is(migrated: Path, wrong: str) -> None:
+    token = _token(_run(migrated, "agent", "register", AGENT, "--client", "claude-code"))
+    assert _is_refused(migrated, wrong)
+    # What the database holds is of no use to somebody who could read it.
+    assert _is_refused(migrated, digest(token.encode()))
+
+
+def test_token_itself_is_stored_nowhere(migrated: Path) -> None:
+    async def register() -> str:
+        async with Container(migrated).application() as application:
+            caller = agent_caller(AGENT, "cor_1")
+            manifest = parse_manifest(json.dumps(MANIFEST).encode())
+            registered = await application.agents.register(AGENT, manifest, caller)
+            assert registered.token
+            assert registered.token not in repr(registered)
+            # While the database is open, the newest changes are in a file of their own.
+            files = list((migrated.parent / "var").iterdir())
+            assert any(file.name.endswith("-wal") for file in files)
+            assert not any(registered.token.encode() in file.read_bytes() for file in files)
+            return registered.token
+
+    token = asyncio.run(register())
+    assert token not in _run(migrated, "agent", "inspect", AGENT)
+    assert token not in repr(_stored(migrated))
+
+
+def test_registering_the_same_again_writes_nothing(migrated: Path) -> None:
+    _register(migrated, "stranger", MANIFEST)
+    before = _stored(migrated, "stranger")
+    _register(migrated, "stranger", MANIFEST)
+    assert _stored(migrated, "stranger") == before
+    # With a role, the same request has another answer.
+    roles = migrated.read_text().replace("claude-vps", "stranger")
+    migrated.write_text(roles)
+    _register(migrated, "stranger", MANIFEST)
+    agent, history, records = _stored(migrated, "stranger")
+    assert agent is not None
+    assert (agent.default_project, len(history), len(records)) == ("example", 2, 2)

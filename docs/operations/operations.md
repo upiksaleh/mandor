@@ -81,4 +81,4 @@ The agent also gets `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`
 }
 ```
 
-`mandor agent inspect <agent>` shows it together with the role in each project. The manifest gives the agent no rights. Its default project is only used when `mandor.yaml` already gives the agent a role there.
+An agent that is [connected to mandor](connect-an-agent.md) sends it by itself. `mandor agent inspect <agent>` shows it together with the role in each project. The manifest gives the agent no rights. Its default project is only used when `mandor.yaml` already gives the agent a role there.

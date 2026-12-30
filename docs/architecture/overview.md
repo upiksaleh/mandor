@@ -13,7 +13,7 @@ mandor is one Python package with one SQLite database. The CLI, the worker, and 
 | `config` | reading `mandor.yaml` and `.mandor/` | `core`, `sdk` |
 | `plugins` | the plugins that come with mandor | `sdk` |
 | `cli` | the commands | `app`, `core`, `sdk` |
-| `server` | receiving events over HTTP | `core`, `sdk` |
+| `server` | answering agents, over HTTP and MCP, and receiving events | `app`, `core`, `sdk` |
 
 `app.py` puts everything together. It finds plugins only through `registry.py`, so the ones that come with mandor get no special treatment.
 
@@ -32,6 +32,12 @@ A test enforces the table. It keeps two promises:
 6. `mandor operation publish` hands the worktree to a publisher, which pushes it as a branch.
 
 Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them.
+
+## The life of a request of an agent
+
+1. The gate in front of the server finds the agent a token belongs to. Without one, only webhooks get through. It creates the `Caller`, which names the agent.
+2. `AgentRequests` is the same for HTTP and MCP. It calls a service and turns what comes back into an answer.
+3. The service decides what this agent may see, by its role in the project. When an operator asks, the caller names no agent, and nothing is hidden.
 
 ## The life of an event
 

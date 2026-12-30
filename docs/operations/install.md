@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0010
+   revision after: 0011
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.

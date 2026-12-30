@@ -61,7 +61,7 @@ class ApprovalService:
                 for approval in await uow.approvals.pending()
             ]
 
-    async def review(self, approval_id: str) -> ApprovalReview:
+    async def review(self, approval_id: str, caller: Caller) -> ApprovalReview:
         async with self._unit_of_work() as uow:
             approval = await uow.approvals.find(approval_id)
             if approval is None:
@@ -71,7 +71,7 @@ class ApprovalService:
         if snapshot is None:
             raise LookupError(f"{operation.operation_id} waits for approval without a snapshot")
         if approval.gate:
-            lines = await self._gate(approval.gate, operation.operation_id)
+            lines = await self._gate(approval.gate, operation.operation_id, caller)
         else:
             lines = _start(snapshot)
         return ApprovalReview(approval, operation, tuple(lines))
@@ -89,6 +89,13 @@ class ApprovalService:
 
         `evidence` is the digest of what the approver was shown, if anything.
         """
+        if caller.agent is not None:
+            # Whatever way it asks. Otherwise an agent could approve its own work.
+            raise MandorError(
+                ErrorCode.PROJECT_ACCESS_DENIED,
+                "only an operator can decide on an approval",
+                details={"agent": caller.agent},
+            )
         async with self._unit_of_work() as uow:
             approval = await uow.approvals.find(approval_id)
             if approval is None:
@@ -135,8 +142,8 @@ class ApprovalService:
             await uow.commit()
         return operation
 
-    async def _gate(self, gate: Gate, operation_id: str) -> list[str]:
-        report = (await self._operations.status(operation_id)).report
+    async def _gate(self, gate: Gate, operation_id: str, caller: Caller) -> list[str]:
+        report = (await self._operations.status(operation_id, caller)).report
         lines = [f"step: {gate.step}", "message:", *_indented(gate.message)]
         if report is None or report.changes is None:
             return [*lines, "changes: unknown, because git cannot read the worktree"]

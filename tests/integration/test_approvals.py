@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.loader import load_config
-from mandor.core.caller import Caller
+from mandor.core.caller import Caller, agent_caller
 from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import Operation
@@ -242,3 +242,18 @@ def test_answer_in_a_terminal_decides(ready: Path, answer: bytes, state: str) ->
 def test_unknown_approval_is_reported(ready: Path, command: tuple[str, ...]) -> None:
     result = _invoke(ready, "approval", command[0], "apr_absent", *command[1:])
     assert result.stderr.startswith("APPROVAL_NOT_FOUND: ")
+
+
+def test_agent_cannot_decide(ready: Path) -> None:
+    operation, approval = _start(ready)
+
+    async def decide() -> None:
+        async with Container(ready).application() as application:
+            caller = agent_caller("claude", "cor_1")
+            await application.approvals.decide(approval, True, caller, channel="mcp")
+
+    with pytest.raises(MandorError) as caught:
+        asyncio.run(decide())
+    assert caught.value.code is ErrorCode.PROJECT_ACCESS_DENIED
+    assert _state(ready, operation) == "awaiting_approval"
+    assert _pending(ready) == approval

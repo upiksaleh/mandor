@@ -19,10 +19,11 @@ def _group() -> None:
 @audit_app.command()
 def show(ctx: typer.Context, operation: str) -> None:
     """Show every state change and audit record of one operation, oldest first."""
+    container = container_of(ctx)
 
     async def run() -> OperationHistory:
-        async with container_of(ctx).application() as application:
-            return await application.operations.history(operation)
+        async with container.application() as application:
+            return await application.operations.history(operation, container.caller)
 
     typer.echo("\n".join(_render(entry) for entry in asyncio.run(run()).entries))
 

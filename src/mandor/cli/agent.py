@@ -5,9 +5,10 @@ from typing import Annotated
 
 import typer
 
+from mandor.app import Container
 from mandor.cli.context import container_of
-from mandor.core.agents.model import AgentClient, AgentManifest, AgentRegistration
-from mandor.core.agents.service import AgentDetails
+from mandor.core.agents.model import AgentClient, AgentManifest
+from mandor.core.agents.service import AgentDetails, RegisteredAgent
 
 agent_app = typer.Typer(help="Register and inspect agents.", no_args_is_help=True)
 
@@ -23,27 +24,54 @@ def register(
         Path | None,
         typer.Option(help="JSON file describing the agent.", exists=True, dir_okay=False),
     ] = None,
+    new_token: Annotated[
+        bool,
+        typer.Option(
+            "--new-token", help="Only replace the token. The old one stops working at once."
+        ),
+    ] = False,
 ) -> None:
-    """Register an agent, or replace what is known about it."""
-    if (client is None) == (manifest is None):
-        raise typer.BadParameter("give either --client or --manifest")
+    """Register an agent, or replace what is known about it.
+
+    An agent without a token gets one. It is printed once, as only a digest of it is stored.
+    """
+    if [client is not None, manifest is not None, new_token].count(True) != 1:
+        raise typer.BadParameter("give one of --client, --manifest, and --new-token")
     container = container_of(ctx)
+    if new_token:
+        token = asyncio.run(_replace_token(container, agent))
+        typer.echo(f"replaced the token of {agent}; the old one no longer works")
+        _print_token(token)
+        return
     described = (
         container.load_manifest(manifest) if manifest else AgentManifest(client=client or "")
     )
 
-    async def run() -> AgentRegistration:
+    async def run() -> RegisteredAgent:
         async with container.application() as application:
             return await application.agents.register(agent, described, container.caller)
 
-    registration = asyncio.run(run())
+    registered = asyncio.run(run())
     typer.echo(f"registered {agent}")
-    if described.default_project and not registration.default_project_granted:
+    if registered.token:
+        _print_token(registered.token)
+    requested = described.default_project
+    if requested and requested not in dict(registered.roles):
         typer.echo(
-            f"default project {described.default_project} was not set: "
+            f"default project {requested} was not set: "
             f"{agent} has no role there in {container.config_path}",
             err=True,
         )
+
+
+async def _replace_token(container: Container, agent: str) -> str:
+    async with container.application() as application:
+        return await application.agents.replace_token(agent, container.caller)
+
+
+def _print_token(token: str) -> None:
+    typer.echo("its token, which mandor cannot show again:")
+    typer.echo(token)
 
 
 @agent_app.command("list")

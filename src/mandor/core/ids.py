@@ -31,7 +31,15 @@ def format_id(prefix: IdPrefix, entropy: bytes) -> str:
 class IdGenerator(Protocol):
     def new(self, prefix: IdPrefix) -> str: ...
 
+    def token(self) -> str:
+        """Return a secret that proves who somebody is. An ID is too short for that."""
+        ...
+
 
 class RandomIdGenerator:
     def new(self, prefix: IdPrefix) -> str:
         return format_id(prefix, secrets.token_bytes(ENTROPY_BYTES))
+
+    def token(self) -> str:
+        # The prefix lets tools that look for leaked secrets recognize it.
+        return f"mandor_{secrets.token_urlsafe(32)}"

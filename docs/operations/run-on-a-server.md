@@ -12,7 +12,7 @@ Without it, agents run as you, and only their sandbox keeps them from approving 
 - using your git credentials, or changing your clones
 - stopping or changing mandor
 
-It does not keep them from the network, from what every user of the server can read, or from the accounts they are signed in to. All agents share this user, so one can also reach the work of another. That is why the sandbox options in the agent profiles are still worth keeping.
+It does not keep them from the network, from what every user of the server can read, or from the accounts they are signed in to. All agents share this user, so one can also reach the work of another, and its token for mandor if it has one. That is why the sandbox options in the agent profiles are still worth keeping.
 
 Your clones stay yours. mandor gives the agents a repository of their own in `/home/mandor-agent/mandor/`, and takes the result back only when you publish it. So this user needs no access to GitHub, also for a private repository.
 
@@ -101,7 +101,7 @@ Your clones stay yours. mandor gives the agents a repository of their own in `/h
    WantedBy=multi-user.target
    ```
 
-   Do not add `NoNewPrivileges` to the worker, because it blocks `sudo`.
+   Do not add `NoNewPrivileges` to either of them, because it blocks `sudo`. The server needs it to show an agent the result of an operation.
 
 3. Start both, now and after every restart of the server:
 
@@ -114,7 +114,7 @@ The worker fetches from GitHub without you, so your credentials must work withou
 
 ## Let GitHub in
 
-mandor only listens on the server itself. Put a web server with HTTPS in front of it that forwards nothing but `/webhooks/`. With [Caddy](https://caddyserver.com/docs/), which also takes care of the certificate, this is the whole `Caddyfile`:
+mandor only listens on the server itself. Put a web server with HTTPS in front of it that forwards nothing but `/webhooks/`. The other addresses are for [agents that ask mandor](connect-an-agent.md), and those stay on the server or come through SSH. With [Caddy](https://caddyserver.com/docs/), which also takes care of the certificate, this is the whole `Caddyfile`:
 
 ```text
 mandor.example.com {
