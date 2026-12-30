@@ -222,6 +222,22 @@ class IdempotencyKeyRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
+class ExternalActionRow(Base):
+    __tablename__ = "external_actions"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    operation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("operations.operation_id"), index=True
+    )
+    kind: Mapped[str]
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repository_bindings.repository_id"))
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    actor: Mapped[str | None]
+    state: Mapped[str]
+    number: Mapped[int | None]
+    url: Mapped[str | None]
+
+
 class ManagedResourceRow(Base):
     __tablename__ = "managed_resources"
     __table_args__ = (

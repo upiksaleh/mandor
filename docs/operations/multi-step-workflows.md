@@ -92,7 +92,7 @@ Agents run as you, unless you [give them a user of their own](run-on-a-server.md
 
 ## Continue after a failure
 
-`mandor operation resume <operation>` continues at the step that failed and does not repeat the finished ones. This also works after Ctrl-C and after the time limit.
+`mandor operation status` shows the step that failed, and the end of what it wrote to standard error. `mandor operation resume <operation>` continues at this step and does not repeat the finished ones. This also works after Ctrl-C and after the time limit.
 
 When Spec Kit itself was killed, for example because the computer lost power, it cannot continue the run. mandor then starts a new run in the same worktree: the steps are repeated, gates are asked again, and the agents find the files that were there.
 
@@ -115,6 +115,9 @@ approval: none
 - Give every `prompt` step a `timeout` in seconds, or Spec Kit stops it after 300.
 - Set `capture: true` on a `prompt` step whose answer a later step or you should read. `mandor operation status` shows it, and the log leaves it out. Of a step in a loop, only the newest answer is shown.
 - A `shell` step runs outside any sandbox, as the same user as the agents. Do not let it run files an agent may have changed, unless a gate comes first.
+- Use [`mandor github`](issue-to-pull-request.md#change-the-workflow) in a `shell` step to comment on an issue or to open a pull request. It knows its operation from the variables `MANDOR_CONFIG` and `MANDOR_OPERATION`, which every step gets.
 - Steps of type `workflow`, which call another workflow, are not supported yet.
 
 The workflow is stored when the operation starts, so later edits do not change it. mandor copies `.specify/` to the worktree and hides it from git there; files of that folder your repository tracks itself are left alone.
+
+Next, [turn an issue into a pull request](issue-to-pull-request.md).

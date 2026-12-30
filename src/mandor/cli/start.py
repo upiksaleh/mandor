@@ -65,11 +65,11 @@ def _read_inputs(inputs: list[str], input_files: list[str]) -> dict[str, str]:
             raise typer.BadParameter(f"{option} must look like NAME=...")
         if name in values:
             raise typer.BadParameter(f"input {name} is given twice")
-        values[name] = value if option == "--input" else _read_file(Path(value))
+        values[name] = value if option == "--input" else read_file(Path(value))
     return values
 
 
-def _read_file(path: Path) -> str:
+def read_file(path: Path) -> str:
     try:
         # Decoded by hand, because reading as text would change the line endings.
         return path.read_bytes().decode()

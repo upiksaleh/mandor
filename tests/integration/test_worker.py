@@ -44,7 +44,7 @@ projects:
         role: developer
 """
 
-CONTEXT = PluginContext(data_path=Path(), project_path=Path(), environment={})
+CONTEXT = PluginContext(data_path=Path(), config_path=Path(), environment={})
 WRITE_RESULT = "import sys; open('result', 'w').write(sys.stdin.read())"
 # Reports its process ID and how it treats Ctrl-C, then never ends by itself.
 WAIT = """

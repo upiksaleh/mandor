@@ -14,6 +14,7 @@ from mandor.config.definitions import load_definitions, load_resources
 from mandor.config.loader import LoadedConfig, load_config
 from mandor.config.manifest import MANIFEST_SCHEMA, parse_manifest
 from mandor.config.skeleton import write_skeleton
+from mandor.core.actions.service import ActionService
 from mandor.core.agents.model import AgentManifest
 from mandor.core.agents.service import AgentService
 from mandor.core.approvals.service import ApprovalService
@@ -39,6 +40,7 @@ from mandor.sdk.check import CheckStatus
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.plugin import PluginContext
 from mandor.sdk.resource_provider import ResourceCapabilities
+from mandor.sdk.workflow_engine import OPERATION_VARIABLE
 from mandor.storage.database import open_engine
 from mandor.storage.schema import MigrationResult, migrate, require_current_schema
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -68,6 +70,7 @@ _PUBLISHER = "push_branch"
 class Application:
     """The services an interface may call once the database is ready."""
 
+    actions: ActionService
     agents: AgentService
     approvals: ApprovalService
     events: EventService
@@ -93,6 +96,18 @@ class Container:
 
     def load_config(self) -> LoadedConfig:
         return load_config(self.config_path)
+
+    def operation_of_workflow(self) -> str | None:
+        """Return the operation whose workflow runs this command, if one does."""
+        operation_id = os.environ.get(OPERATION_VARIABLE)
+        if operation_id and self.load_config().run_as:
+            # Told here, because this user would only learn that it cannot open the database.
+            raise MandorError(
+                ErrorCode.ACTOR_NOT_AVAILABLE,
+                "a workflow cannot act on GitHub while `run_as` is set under `runner`: its steps "
+                "run as that user, who has no access to mandor; run the command yourself instead",
+            )
+        return operation_id or None
 
     async def load_definitions(self) -> Definitions:
         return await _load_definitions(self.load_config())
@@ -124,6 +139,7 @@ class Container:
             found.runners[_RUNNER],
             found.workflow_engines,
             found.resource_providers,
+            found.code_hosts,
             lambda: asyncio.run(_load_definitions(config)),
         )
 
@@ -182,14 +198,23 @@ class Container:
         runner = found.runners[_RUNNER]
         operations = OperationQueries(unit_of_work, runner, found.workflow_engines)
         parts = (unit_of_work, self.clock, self.ids)
+        publish = OperationPublish(
+            unit_of_work,
+            runner,
+            found.publishers[_PUBLISHER],
+            found.code_hosts,
+            self.clock,
+            self.ids,
+        )
         return Application(
+            actions=ActionService(
+                unit_of_work, found.code_hosts, publish, runner, self.clock, self.ids
+            ),
             agents=AgentService(*parts),
             approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
             events=self._events(config, unit_of_work),
             operation_control=OperationControl(*parts),
-            operation_publish=OperationPublish(
-                unit_of_work, runner, found.publishers[_PUBLISHER], self.clock, self.ids
-            ),
+            operation_publish=publish,
             operation_start=self._operation_start(config, unit_of_work),
             operations=operations,
             projects=ProjectService(*parts),
@@ -232,7 +257,7 @@ class Container:
 def _extensions(config: LoadedConfig) -> Extensions:
     context = PluginContext(
         data_path=config.data_path,
-        project_path=config.path.parent,
+        config_path=config.path,
         environment=os.environ,
         run_as=config.run_as,
     )

@@ -2,24 +2,27 @@ import asyncio
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from asyncio import Event
 from collections.abc import Mapping
 from pathlib import Path
 from subprocess import DEVNULL
+from urllib.parse import urlsplit
 
 from mandor.plugins.local_runner.process import run_process
 from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.repository import RepositorySpec
-from mandor.sdk.runner import Changes
+from mandor.sdk.runner import Changes, GitAccess
 
 _GRACE_SECONDS = 2
 _CREDENTIALS = re.compile(r"(?<=://)[^/@\s]+@")
 # The configuration of a clone may ask for more than the one branch.
 _ONLY_THIS = ("--no-follow-tags", "--recurse-submodules=no")
 _NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+_TOKEN = "MANDOR_GIT_TOKEN"
 
 
 class _Git:
@@ -122,10 +125,11 @@ class GitClone:
         """Run git in a worktree and return its exit code, output, and errors."""
         return await self.run("-C", str(path), *await self._in(path), *arguments)
 
-    async def push(self, path: Path, commit: str, branch: str) -> tuple[int, str, str]:
-        """Send a commit to `origin`. The hooks run in the worktree."""
-        await self._use_ssh_without_questions()
-        return await self.run_in(path, *_push_arguments(commit, branch))
+    async def push(
+        self, path: Path, commit: str, branch: str, access: GitAccess | None
+    ) -> tuple[int, str, str]:
+        """Send a commit on. The hooks run in the worktree."""
+        return await self.run_in(path, *await self._push_arguments(commit, branch, access))
 
     async def newest_commit(self) -> str:
         """Fetch the default branch and return its newest commit."""
@@ -156,7 +160,13 @@ class GitClone:
         await self._require(*_NO_HOOKS, "push", *options, str(folder), target)
 
     async def push_from(
-        self, folder: Path, ref: str, upload_pack: str, commit: str, branch: str
+        self,
+        folder: Path,
+        ref: str,
+        upload_pack: str,
+        commit: str,
+        branch: str,
+        access: GitAccess | None,
     ) -> tuple[int, str, str]:
         """Take a commit from a repository only `upload_pack` has access to, and send it on."""
         options = (
@@ -166,8 +176,7 @@ class GitClone:
             f"--upload-pack={upload_pack}",
         )
         await self._require("fetch", *options, str(folder), ref)
-        await self._use_ssh_without_questions()
-        return await self.run(*_push_arguments(commit, branch))
+        return await self.run(*await self._push_arguments(commit, branch, access))
 
     async def run(self, *arguments: str) -> tuple[int, str, str]:
         return await self._git.run(self._directory, *arguments)
@@ -180,6 +189,19 @@ class GitClone:
         # configuration that makes git run a program of the agent's choice.
         common = await self._require("rev-parse", "--path-format=absolute", "--git-common-dir")
         return _worktree_options(Path(common), path)
+
+    async def _push_arguments(
+        self, commit: str, branch: str, access: GitAccess | None
+    ) -> tuple[str, ...]:
+        options, place = (), "origin"
+        if access:
+            # In the environment of git, neither a list of processes nor a file shows it.
+            self._git.environment[_TOKEN] = access.token.reveal()
+            options, place = _signed_in(access), access.url
+        else:
+            await self._use_ssh_without_questions()
+        refspec = f"{commit}:refs/heads/{branch}"
+        return *options, "push", "--porcelain", *_ONLY_THIS, place, refspec
 
     async def _use_ssh_without_questions(self) -> None:
         """Let a missing key or unknown host fail, where nobody could answer."""
@@ -242,12 +264,14 @@ class AgentRepository:
         """Run git in a worktree and return its exit code, output, and errors."""
         return await self._git.run(path, *_worktree_options(self._folder, path), *arguments)
 
-    async def push(self, path: Path, commit: str, branch: str) -> tuple[int, str, str]:
-        """Send a commit to `origin` of the clone. The hooks are those of the clone, not these."""
+    async def push(
+        self, path: Path, commit: str, branch: str, access: GitAccess | None
+    ) -> tuple[int, str, str]:
+        """Send a commit on from the clone. The hooks are those of the clone, not these."""
         ref = f"refs/mandor/publish/{path.name}"
         await self._require("update-ref", ref, commit)
         upload_pack = self._user.shell_command("git-upload-pack")
-        return await self._clone.push_from(self._folder, ref, upload_pack, commit, branch)
+        return await self._clone.push_from(self._folder, ref, upload_pack, commit, branch, access)
 
     async def _require(self, *arguments: str) -> str:
         return await self._git.require(self._user.home, *self._options(arguments), *arguments)
@@ -278,8 +302,18 @@ async def _changes(git: _Git, folder: Path, options: tuple[str, ...], base_commi
     return Changes(commits=int(commits), uncommitted=tuple(status.splitlines()))
 
 
-def _push_arguments(commit: str, branch: str) -> tuple[str, ...]:
-    return "push", "--porcelain", *_ONLY_THIS, "origin", f"{commit}:refs/heads/{branch}"
+def _signed_in(access: GitAccess) -> tuple[str, ...]:
+    """Make git use this token, whatever else it is told to use for the same address."""
+    place = urlsplit(access.url)
+    username = shlex.quote(access.username)
+    settings = (
+        # An operator who likes SSH may have told git to replace all addresses of the host.
+        f"url.{access.url}.pushInsteadOf={access.url}",
+        "credential.helper=",
+        f"credential.{place.scheme}://{place.netloc}.helper="
+        f"!printf 'username=%s\\npassword=%s\\n' {username} \"${_TOKEN}\"; :",
+    )
+    return tuple(part for setting in settings for part in ("-c", setting))
 
 
 def without_credentials(text: str) -> str:

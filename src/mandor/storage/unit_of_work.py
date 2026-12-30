@@ -3,6 +3,7 @@ from typing import Self
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from mandor.storage.actions import SqlActionRepository
 from mandor.storage.agents import SqlAgentRepository
 from mandor.storage.approvals import SqlApprovalRepository
 from mandor.storage.audit import SqlAuditLog
@@ -20,6 +21,7 @@ from mandor.storage.resources import SqlResourceRepository
 class SqlUnitOfWork:
     def __init__(self, engine: AsyncEngine) -> None:
         self._session = AsyncSession(engine)
+        self.actions = SqlActionRepository(self._session)
         self.agents = SqlAgentRepository(self._session)
         self.approvals = SqlApprovalRepository(self._session)
         self.audit = SqlAuditLog(self._session)

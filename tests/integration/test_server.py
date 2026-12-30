@@ -65,9 +65,7 @@ async def client(ready: Path, log: io.StringIO) -> AsyncGenerator[httpx.AsyncCli
     """Talks to the server without a network."""
     container = Container(ready)
     async with container.application() as application:
-        context = PluginContext(
-            data_path=ready.parent, project_path=ready.parent, environment=os.environ
-        )
+        context = PluginContext(data_path=ready.parent, config_path=ready, environment=os.environ)
         sources = {"github": GitHubWebhooks(context)}
         with contextlib.redirect_stderr(log):
             logger = open_log()
@@ -221,7 +219,7 @@ def test_server_needs_the_secret_when_a_workflow_waits_for_a_label(
 async def test_webhook_is_refused_while_there_is_no_secret(
     ready: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    context = PluginContext(data_path=ready.parent, project_path=ready.parent, environment={})
+    context = PluginContext(data_path=ready.parent, config_path=ready, environment={})
     async with Container(ready).application() as application:
         sources = {"github": GitHubWebhooks(context)}
         ids = Container(ready).ids

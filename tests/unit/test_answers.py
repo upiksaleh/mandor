@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from mandor.core.actions.model import ActionKind, ExternalAction
 from mandor.core.operations.model import Operation, OperationFailure, OperationState
 from mandor.core.operations.queries import OperationStatus
 from mandor.sdk.errors import ErrorCode
@@ -32,7 +33,20 @@ def _report(changes: Changes | None, *output: str) -> RunReport:
 def test_result_of_finished_work_is_complete() -> None:
     changes = Changes(commits=1, uncommitted=("?? hello.txt",))
     review = StepOutput(step="review", text="two bugs", is_cut=False)
-    found = OperationStatus(OPERATION, _report(changes, "one", "two"), step_outputs=(review,))
+    pull_request = ExternalAction(
+        key="act_1",
+        operation_id="op_1",
+        kind=ActionKind.PULL_REQUEST,
+        repository_id="repo_1",
+        started_at=OPERATION.created_at,
+        url="https://github.com/owner/app/pull/7",
+    )
+    found = OperationStatus(
+        OPERATION,
+        _report(changes, "one", "two"),
+        step_outputs=(review,),
+        pull_request=pull_request,
+    )
     assert ResultAnswer.of(found).model_dump(mode="json") == {
         "operation_id": "op_1",
         "state": "succeeded",
@@ -44,6 +58,7 @@ def test_result_of_finished_work_is_complete() -> None:
         "uncommitted_total": 1,
         "output": "one\ntwo",
         "steps": [{"step": "review", "text": "two bugs", "is_cut": False}],
+        "pull_request": "https://github.com/owner/app/pull/7",
     }
 
 
@@ -62,6 +77,7 @@ def test_result_without_a_worktree_says_only_why() -> None:
         "commits",
         "uncommitted_total",
         "output",
+        "pull_request",
     }
 
 

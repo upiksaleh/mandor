@@ -35,7 +35,7 @@ def _provider(settings: Mapping[str, object], secret: str, folder: Path) -> GitH
     return GitHubResources(
         PluginContext(
             data_path=folder,
-            project_path=folder,
+            config_path=folder / "mandor.yaml",
             environment={"SECRET": secret} if secret else {},
             settings=settings,
         )

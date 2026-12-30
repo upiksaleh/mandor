@@ -15,6 +15,8 @@ Without it, agents run as you. Their sandbox keeps them from approving their own
 
 It does not keep them from the network, from what every user of the server can read, or from the accounts they are signed in to. All agents share this user, so one can also reach the work of another, and its token for mandor if it has one. That is why the sandbox options in the agent profiles are still worth keeping.
 
+One thing no longer works then: the steps of a workflow [cannot act on GitHub](issue-to-pull-request.md#before-you-start), because they have no access to mandor either. You can still publish what the agents did, and open the pull request yourself.
+
 Your clones stay yours. mandor gives the agents a repository of their own in `/home/mandor-agent/mandor/`, and takes the result back only when you publish it. So this user needs no access to GitHub, also for a private repository.
 
 ## Give the agents a user

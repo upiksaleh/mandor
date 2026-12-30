@@ -18,7 +18,8 @@ from mandor.sdk import (
 
 SECRET = "MANDOR_GITHUB_WEBHOOK_SECRET"
 _LABELED = "github.issues.labeled"
-_INSIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
+INSIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
+"""What GitHub calls people with a say in a repository."""
 
 
 class _Event(BaseModel):
@@ -87,7 +88,7 @@ class GitHubWebhooks:
             repository_ref=found.repository.full_name,
             external_ref=f"{found.repository.full_name}#{issue.number}",
             actor_ref=f"github:{found.sender.login}",
-            actor_is_trusted=not is_author or issue.author_association in _INSIDERS,
+            actor_is_trusted=not is_author or issue.author_association in INSIDERS,
             occurred_at=issue.updated_at,
             payload=WorkItemContent(
                 title=issue.title,

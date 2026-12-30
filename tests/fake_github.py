@@ -1,9 +1,13 @@
 """GitHub the way its documentation describes it. The answers are the examples from there."""
 
+import base64
 import json
+import os
 import re
+import socket
+import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,9 +15,9 @@ from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -51,6 +55,24 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Access:
+    """Who GitHub sees behind a token, and what it is good for."""
+
+    login: str
+    app: str | None = None
+    repositories: Sequence[str] | None = None
+    """Everything the user can see, if missing."""
+    permissions: Mapping[str, str] | None = None
+    """Everything the user may do, if missing."""
+
+    @property
+    def signature(self) -> dict[str, Any]:
+        """Return the fields of an issue or comment that tell who made it."""
+        via = {**example("app"), "slug": self.app} if self.app else None
+        return {"user": _account(self.login), "performed_via_github_app": via}
+
+
+@dataclass(frozen=True)
 class Answer(Exception):
     status: int
     body: Any
@@ -82,6 +104,15 @@ def archived(is_archived: bool) -> dict[str, Any]:
     return {name: example("archived-label")[name] if is_archived else None for name in names}
 
 
+def _account(login: str) -> dict[str, Any]:
+    is_bot = login.endswith("[bot]")
+    fields = {"login": login, "id": BOT_ID if is_bot else 1, "type": "Bot" if is_bot else "User"}
+    return {**example("user"), **fields}
+
+
+BOT_ID = 4711
+
+
 class FakeGitHub:
     """An App that is installed on some repositories, and the token of a user who sees the same."""
 
@@ -96,8 +127,25 @@ class FakeGitHub:
         """What to answer instead, by method and path."""
         self.before: dict[tuple[str, str], Callable[[], None]] = {}
         """What happens just before a request arrives."""
+        self.after: dict[tuple[str, str], Callable[[], None]] = {}
+        """What happens once a request was carried out, just before the answer."""
+        self.lost: list[tuple[str, str]] = []
+        """Requests that are carried out, but whose answer gets lost on the way."""
+        self.permissions = {"issues": "write", "pull_requests": "write", "contents": "write"}
+        """Those the owner of the App accepted."""
+        self.items: dict[str, list[dict[str, Any]]] = {}
+        """Issues and pull requests by repository. They share their numbers."""
+        self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.reviews: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.has_device_flow = True
+        self.polls = ["authorization_pending", "slow_down"]
+        """What GitHub answers until the operator has entered the code."""
+        self.repositories_folder: Path | None = None
+        """Bare repositories, such as `owner/app.git`, for git over HTTP."""
         self._ids = count(208045946)
-        self._tokens: dict[str, list[str]] = {}
+        self._tokens = {TOKEN: Access("octocat")}
+        self._refresh_tokens: dict[str, str] = {}
+        """The token each of them renews. Both end when it is used."""
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.url = f"http://127.0.0.1:{self._server.server_port}/"
         # Closing it takes as long as the interval.
@@ -105,11 +153,15 @@ class FakeGitHub:
 
     def command(self, *arguments: str) -> list[str]:
         """Return what starts mandor as a process of its own that talks to this GitHub."""
-        source = (
-            f"import mandor.plugins.github.api as api; api.BASE_URL = {self.url!r}; "
+        return [sys.executable, "-c", self.source, *arguments]
+
+    @property
+    def source(self) -> str:
+        """Python that runs mandor with its own arguments, and lets it talk to this GitHub."""
+        return (
+            f"import mandor.plugins.github.api as api; api.BASE_URL = api.WEB_URL = {self.url!r}; "
             "from mandor.cli.main import app; app()"
         )
-        return [sys.executable, "-c", source, *arguments]
 
     def close(self) -> None:
         self._server.shutdown()
@@ -143,26 +195,81 @@ class FakeGitHub:
         self.labels.setdefault(repository, {})[name.lower()] = label
         return label
 
+    def add_issue(self, repository: str, access: Access, **fields: Any) -> dict[str, Any]:
+        number = len(self.items.setdefault(repository, [])) + 1
+        issue = {
+            **example("issue"),
+            "number": number,
+            "html_url": f"https://github.com/{repository}/issues/{number}",
+            "labels": [],
+            "created_at": _now(),
+            "updated_at": _now(),
+            **access.signature,
+            **fields,
+        }
+        issue.pop("pull_request", None)
+        self.items[repository].append(issue)
+        return issue
+
+    def add_review(
+        self,
+        repository: str,
+        number: int,
+        body: str,
+        *comments: Mapping[str, Any],
+        by: str = "maintainer",
+        association: str = "COLLABORATOR",
+        state: str = "CHANGES_REQUESTED",
+    ) -> None:
+        review = {
+            **example("review"),
+            "id": next(self._ids),
+            "user": _account(by),
+            "body": body,
+            "state": state,
+            "author_association": association,
+            "comments": [{**example("review-comment"), **comment} for comment in comments],
+        }
+        self.reviews.setdefault((repository, number), []).append(review)
+
+    def end_logins(self) -> None:
+        """Take back what the operator allowed the App, as they can on the website."""
+        self._refresh_tokens.clear()
+        self._tokens = {t: access for t, access in self._tokens.items() if t[:4] != "ghu_"}
+
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         github = self
 
         class Handler(BaseHTTPRequestHandler):
             def handle_request(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length)) if length else None
+                content = self.rfile.read(length)
                 # Only an encoded slash belongs to a name.
-                parts = [unquote(part) for part in self.path.partition("?")[0].split("/")[1:]]
+                place, _, query = self.path.partition("?")
+                parts = [unquote(part) for part in place.split("/")[1:]]
                 path = "/" + "/".join(parts)
                 authorization = self.headers.get("Authorization", "")
+                if ".git/" in path:
+                    self._git(path, query, content, authorization)
+                    return
+                body = json.loads(content) if content else None
                 github.requests.append(Request(self.command, path, body, authorization))
                 github.before.pop((self.command, path), lambda: None)()
                 try:
                     if (self.command, path) in github.answers:
                         raise github.answers[self.command, path]
-                    status, result = github.route(self.command, parts, body, authorization)
+                    status, result = github.route(
+                        self.command, parts, dict(parse_qsl(query)), body, authorization
+                    )
                     answer = Answer(status, result, {})
                 except Answer as refusal:
                     answer = refusal
+                github.after.pop((self.command, path), lambda: None)()
+                if (self.command, path) in github.lost:
+                    github.lost.remove((self.command, path))
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 is_page = isinstance(answer.body, str)
                 content = answer.body.encode() if is_page else json.dumps(answer.body).encode()
                 self.send_response(answer.status)
@@ -176,22 +283,79 @@ class FakeGitHub:
 
             do_GET = do_POST = do_PATCH = do_DELETE = handle_request
 
+            def _git(self, path: str, query: str, content: bytes, authorization: str) -> None:
+                """Let git answer itself, once the request has the right to push."""
+                user, _, token = _basic(authorization).partition(":")
+                repository = path[1:].partition(".git/")[0]
+                github.requests.append(Request(self.command, path, None, authorization))
+                access = github._tokens.get(token)
+                if not access or user != "x-access-token":
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
+                elif not github.allows(access, repository, "contents", "write"):
+                    self.send_response(403)
+                else:
+                    done = subprocess.run(
+                        ["git", "http-backend"],
+                        input=content,
+                        capture_output=True,
+                        check=True,
+                        env={
+                            "PATH": os.environ["PATH"],
+                            "GIT_PROJECT_ROOT": str(github.repositories_folder),
+                            "GIT_HTTP_EXPORT_ALL": "1",
+                            "REMOTE_USER": access.login,
+                            "PATH_INFO": path,
+                            "QUERY_STRING": query,
+                            "REQUEST_METHOD": self.command,
+                            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                            "CONTENT_LENGTH": str(len(content)),
+                            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                        },
+                    ).stdout
+                    head, _, body = done.partition(b"\r\n\r\n")
+                    self.send_response(200)
+                    for line in head.decode().split("\r\n"):
+                        self.send_header(*line.split(": ", 1))
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def log_message(self, format: str, *args: object) -> None:
                 pass
 
         return Handler
 
     def route(
-        self, method: str, parts: list[str], body: Any, authorization: str
+        self,
+        method: str,
+        parts: list[str],
+        query: Mapping[str, str],
+        body: Any,
+        authorization: str,
     ) -> tuple[int, Any]:
         match method, parts:
             case "GET", ["app"]:
                 self._require_app(authorization)
                 return 200, example("app")
             case "GET", ["user"]:
-                if authorization != f"token {TOKEN}":
-                    raise _refuse(401, "Bad credentials")
-                return 200, example("user")
+                return 200, _account(self._access(authorization).login)
+            case "GET", ["users", login]:
+                self._access(authorization)
+                return 200, _account(login)
+            case "POST", ["login", "device", "code"]:
+                if body["client_id"] != CLIENT_ID:
+                    return 404, {"error": "Not Found"}
+                if not self.has_device_flow:
+                    return 400, {"error": "device_flow_disabled"}
+                code = {"device_code": "3584d83530557fdd1f46af8289938c8ef79f9dc5"}
+                place = {"user_code": "WDJB-MJHT", "verification_uri": f"{self.url}login/device"}
+                return 200, {**code, **place, "expires_in": 900, "interval": 0}
+            case "POST", ["login", "oauth", "access_token"]:
+                return 200, self._user_token(body)
             case "GET", ["repos", owner, name, "installation"]:
                 self._require_app(authorization)
                 if f"{owner}/{name}" not in self.repositories:
@@ -205,12 +369,106 @@ class FakeGitHub:
                 return 200, {"id": 1296269, "full_name": f"{owner}/{name}"}
             case _, ["repos", owner, name, "labels", *label] if len(label) < 2:
                 repository = f"{owner}/{name}"
-                self._require_access(authorization, repository)
-                if method != "GET" and not self.may_write:
-                    raise _refuse(403, "Resource not accessible by personal access token")
+                level = "read" if method == "GET" else "write"
+                self._require_access(authorization, repository, "issues", level)
                 return self._label(method, repository, label, body)
+            case _, ["repos", owner, name, "issues" | "pulls" as kind, *rest]:
+                level = "read" if method == "GET" else "write"
+                permission = "issues" if kind == "issues" else "pull_requests"
+                repository = f"{owner}/{name}"
+                access = self._require_access(authorization, repository, permission, level)
+                if method == "POST":
+                    return 201, self._add(repository, kind, rest, body, access)
+                return 200, self._list(repository, kind, rest, query)
             case _:
                 raise _refuse(404, "Not Found")
+
+    def _add(
+        self, repository: str, kind: str, rest: list[str], body: Any, access: Access
+    ) -> dict[str, Any]:
+        items = self.items.setdefault(repository, [])
+        if len(body["body"] or "") > 65536:
+            raise _refuse(422, "Validation Failed", {"message": "body is too long"})
+        match kind, rest:
+            case "issues", []:
+                labels = [{**example("label"), "name": name} for name in body["labels"]]
+                return self.add_issue(repository, access, **{**body, "labels": labels})
+            case "issues", [number, "comments"] if int(number) <= len(items):
+                place = f"https://github.com/{repository}/issues/{number}"
+                comment = {
+                    **example("issue-comment"),
+                    "id": (id := next(self._ids)),
+                    "html_url": f"{place}#issuecomment-{id}",
+                    "created_at": _now(),
+                    "updated_at": _now(),
+                    **access.signature,
+                    **body,
+                }
+                self.comments.setdefault((repository, int(number)), []).append(comment)
+                return comment
+            case "pulls", []:
+                return self._add_pull(repository, body, access)
+            case _:
+                raise _refuse(404, "Not Found")
+
+    def _add_pull(self, repository: str, body: Any, access: Access) -> dict[str, Any]:
+        head, items = body["head"], self.items.setdefault(repository, [])
+        if self.repositories_folder and not self._has_branch(repository, head):
+            error = {"resource": "PullRequest", "field": "head", "code": "invalid"}
+            raise _refuse(422, "Validation Failed", error)
+        if any(item["state"] == "open" and _branch(item) == head for item in items):
+            message = f"A pull request already exists for {repository.split('/')[0]}:{head}."
+            error = {"resource": "PullRequest", "code": "custom", "message": message}
+            raise _refuse(422, "Validation Failed", error)
+        number, pull = len(items) + 1, example("pull-request")
+        for side in ("head", "base"):
+            pull[side]["ref"] = body[side]
+            pull[side]["repo"]["full_name"] = repository
+        pull |= {
+            "number": number,
+            "html_url": f"https://github.com/{repository}/pull/{number}",
+            "state": "open",
+            "user": _account(access.login),
+            "title": body["title"],
+            "body": body["body"],
+            "draft": body["draft"],
+            "created_at": _now(),
+            "updated_at": _now(),
+        }
+        items.append(pull)
+        return pull
+
+    def _has_branch(self, repository: str, name: str) -> bool:
+        folder = f"{self.repositories_folder}/{repository}.git"
+        look = ["git", "--git-dir", folder, "rev-parse", "--verify", f"refs/heads/{name}"]
+        return subprocess.run(look, capture_output=True).returncode == 0
+
+    def _list(
+        self, repository: str, kind: str, rest: list[str], query: Mapping[str, str]
+    ) -> list[dict[str, Any]]:
+        items = self.items.get(repository, [])
+        if rest and int(rest[0]) > len(items):
+            raise _refuse(404, "Not Found")
+        match kind, rest:
+            case "issues", []:
+                # GitHub starts with the newest, and also lists pull requests here.
+                found = [i for i in reversed(items) if query["state"] in ("all", i["state"])]
+            case "issues", [number, "comments"]:
+                found = self.comments.get((repository, int(number)), [])
+            case "pulls", []:
+                head = query["head"].partition(":")[2]
+                found = [i for i in items if _branch(i) == head and i["state"] == query["state"]]
+            case "pulls", [number, "reviews"]:
+                found = self.reviews.get((repository, int(number)), [])
+            case "pulls", [number, "reviews", id, "comments"]:
+                reviews = self.reviews[repository, int(number)]
+                [found] = [review["comments"] for review in reviews if review["id"] == int(id)]
+            case _:
+                raise _refuse(404, "Not Found")
+        found = [item for item in found if item.get("updated_at", "") >= query.get("since", "")]
+        size = int(query.get("per_page", 30))
+        start = (int(query.get("page", 1)) - 1) * size
+        return found[start : start + size]
 
     def _label(self, method: str, repository: str, path: list[str], body: Any) -> tuple[int, Any]:
         labels = self.labels.setdefault(repository, {})
@@ -227,14 +485,41 @@ class FakeGitHub:
             found.update(fields)
         return 200, found
 
+    def _user_token(self, body: Any) -> dict[str, Any]:
+        """Answer somebody who waits for a code to be entered, or renews a token."""
+        if body["client_id"] != CLIENT_ID:
+            return {"error": "incorrect_client_credentials"}
+        if body["grant_type"] == "refresh_token":
+            old = self._refresh_tokens.pop(body["refresh_token"], None)
+            if old is None:
+                # Without the secret of the App, GitHub says no more than this.
+                return {"error": "incorrect_client_credentials"}
+            self._tokens.pop(old, None)
+        elif self.polls:
+            answer: dict[str, Any] = {"error": self.polls.pop(0)}
+            return {**answer, "interval": 0} if answer["error"] == "slow_down" else answer
+        number = next(self._ids)
+        token, refresh_token = f"ghu_{number}", f"ghr_{number}"
+        self._tokens[token] = Access("octocat", "octoapp", self.repositories, self.permissions)
+        self._refresh_tokens[refresh_token] = token
+        return {
+            "access_token": token,
+            "expires_in": 28800,
+            "refresh_token": refresh_token,
+            "refresh_token_expires_in": 15897600,
+            "scope": "",
+            "token_type": "bearer",
+        }
+
     def _new_token(self, body: Any) -> dict[str, Any]:
         wanted = [f"owner/{name}" for name in body["repositories"]]
         if not set(wanted) <= set(self.repositories):
             raise _refuse(422, "There is at least one repository that does not exist")
-        if not self.may_write and "write" in body["permissions"].values():
+        granted = self.permissions if self.may_write else dict.fromkeys(self.permissions, "read")
+        if any(not _covers(granted.get(p), level) for p, level in body["permissions"].items()):
             raise _refuse(422, "The permissions requested are not granted to this installation.")
         token = f"ghs_{len(self._tokens)}_of_the_app"
-        self._tokens[token] = wanted
+        self._tokens[token] = Access("octoapp[bot]", "octoapp", wanted, body["permissions"])
         expires_at = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {**example("installation-token"), "token": token, "expires_at": expires_at}
 
@@ -249,9 +534,64 @@ class FakeGitHub:
         except jwt.PyJWTError:
             raise _refuse(401, "A JSON web token could not be decoded") from None
 
-    def _require_access(self, authorization: str, repository: str) -> None:
-        token = authorization.removeprefix("token ")
-        if token != TOKEN and token not in self._tokens:
+    def _access(self, authorization: str) -> Access:
+        access = self._tokens.get(authorization.removeprefix("token "))
+        if access is None:
             raise _refuse(401, "Bad credentials")
-        if repository not in self._tokens.get(token, self.repositories):
+        return access
+
+    def _require_access(
+        self, authorization: str, repository: str, permission: str = "metadata", level: str = "read"
+    ) -> Access:
+        access = self._access(authorization)
+        if repository not in (access.repositories or self.repositories):
             raise _refuse(404, "Not Found")
+        if permission != "metadata" and not self.allows(access, repository, permission, level):
+            kind = "integration" if access.app else "personal access token"
+            raise _refuse(403, f"Resource not accessible by {kind}")
+        return access
+
+    def allows(self, access: Access, repository: str, permission: str, level: str) -> bool:
+        if repository not in (access.repositories or self.repositories):
+            return False
+        if access.permissions is None:
+            return self.may_write or level == "read"
+        return _covers(access.permissions.get(permission), level)
+
+
+def _covers(granted: str | None, level: str) -> bool:
+    return granted == "write" or granted == level
+
+
+def _branch(item: Mapping[str, Any]) -> str | None:
+    """Return the branch of a pull request, which an issue does not have."""
+    return item["head"]["ref"] if "head" in item else None
+
+
+def _basic(authorization: str) -> str:
+    return base64.b64decode(authorization.removeprefix("Basic ")).decode()
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _serve(folder: Path) -> None:
+    """Stand in for GitHub until somebody stops this process, for scripts/check-wheel.sh.
+
+    Leaves the key of the App and a `mandor` that talks to this GitHub in the folder.
+    """
+    github = FakeGitHub()
+    github.repositories_folder = folder
+    for _ in range(12):
+        github.add_issue("owner/app", Access("reporter"))
+    (folder / "github-app.pem").write_text(github.private_key)
+    command = folder / "bin" / "mandor"
+    command.parent.mkdir()
+    command.write_text(f"#!{sys.executable}\n{github.source}\n")
+    command.chmod(0o755)
+    Event().wait()
+
+
+if __name__ == "__main__":
+    _serve(Path(sys.argv[1]))

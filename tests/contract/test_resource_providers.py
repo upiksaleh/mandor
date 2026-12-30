@@ -44,7 +44,7 @@ def github_case(github: Any, tmp_path: Path) -> Case:
 
     context = PluginContext(
         data_path=tmp_path,
-        project_path=tmp_path,
+        config_path=tmp_path / "mandor.yaml",
         environment={"MANDOR_TOKEN": "github_pat_of_octocat"},
         settings={"credential_ref": "env://MANDOR_TOKEN"},
     )
@@ -64,7 +64,9 @@ def example_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
     source = Path(__file__).parents[2] / "docs" / "plugin-api" / "echo" / "src"
     monkeypatch.syspath_prepend(source)
     notes: Any = importlib.import_module("mandor_echo.notes")
-    context = PluginContext(data_path=tmp_path, project_path=tmp_path, environment={})
+    context = PluginContext(
+        data_path=tmp_path, config_path=tmp_path / "mandor.yaml", environment={}
+    )
     return Case(
         notes.Notes(context),
         "note",

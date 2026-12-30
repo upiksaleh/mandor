@@ -24,7 +24,7 @@ sh scripts/check-wheel.sh
 sh scripts/check-run-as.sh
 ```
 
-`check-wheel.sh` runs the commands of the [quick start](docs/operations/quick-start.md) as they are written there. The last one needs Docker: it checks agents that run as another system user, in a container that has one.
+`check-wheel.sh` runs the commands of the [quick start](docs/operations/quick-start.md) and of the [guide for pull requests](docs/operations/issue-to-pull-request.md) as they are written there. The last one needs Docker: it checks agents that run as another system user, in a container that has one.
 
 ## Where things go
 
@@ -38,8 +38,8 @@ sh scripts/check-run-as.sh
 | what agents can ask | `src/mandor/server/agent_requests.py` and `answers.py`, then the tool in `mcp.py` and the route in `api.py`. `tests/fixtures/mcp-tools.json` holds the tools as agents know them |
 | a table or a query | `src/mandor/storage/`, with a new file in `migrations/versions/` when the schema changes |
 | a key of `mandor.yaml` | `src/mandor/config/models.py` |
-| a workflow engine, a runner, a publisher, an event source, or a resource provider | `src/mandor/plugins/`, or [a package of your own](docs/plugin-api/write-a-plugin.md) |
-| how mandor talks to GitHub | `src/mandor/plugins/github/api.py`, and nowhere else. `tests/fake_github.py` is the GitHub of the tests |
+| a workflow engine, a runner, a publisher, an event source, a resource provider, or a code host | `src/mandor/plugins/`, or [a package of your own](docs/plugin-api/write-a-plugin.md) |
+| how mandor talks to GitHub | `src/mandor/plugins/github/api.py`, and nowhere else. `identities.py` next to it knows how each identity signs in. `tests/fake_github.py` is the GitHub of the tests |
 | what plugins may rely on | `src/mandor/sdk/` |
 
 `tests/unit/test_imports.py` holds the table of who may import whom. When it refuses an import, the code usually belongs in another package.

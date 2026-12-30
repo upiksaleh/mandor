@@ -83,6 +83,8 @@ Use no other labels than these: {{ resources.available.github.labels | join(', '
 | `timeout_minutes` | How long the agent may run |
 | `instructions` | Text placed before every prompt |
 
+The examples of `mandor init` are `claude` and `codex`, both with a sandbox, and `claude-on-host` without one.
+
 The agent also gets `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TMPDIR`, and `TERM`, and nothing else from the environment of the worker. An agent [with a user of its own](run-on-a-server.md) gets no `TMPDIR`; its `HOME`, `USER`, `LOGNAME`, and `SHELL` are always those of that user, and its `PATH` starts with the `~/.local/bin` there.
 
 ## Describe an agent in more detail

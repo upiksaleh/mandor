@@ -20,7 +20,7 @@ KEY = "It's a Secret to Everybody"
 def _webhooks(secret: str | None = KEY) -> GitHubWebhooks:
     environment = {} if secret is None else {SECRET: secret}
     return GitHubWebhooks(
-        PluginContext(data_path=Path(), project_path=Path(), environment=environment)
+        PluginContext(data_path=Path(), config_path=Path(), environment=environment)
     )
 
 

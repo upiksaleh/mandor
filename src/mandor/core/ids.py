@@ -8,6 +8,7 @@ _RANDOM_LENGTH = 12
 
 
 class IdPrefix(StrEnum):
+    ACTION = "act"
     APPROVAL = "apr"
     AUDIT = "aud"
     CORRELATION = "cor"

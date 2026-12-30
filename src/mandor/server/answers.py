@@ -165,6 +165,8 @@ class ResultAnswer(Answer):
     uncommitted_total: int | None
     output: str | None
     steps: tuple[StepAnswer, ...]
+    pull_request: str | None
+    """Its address, when the workflow opened one."""
 
     @classmethod
     def of(cls, found: OperationStatus) -> Self:
@@ -189,4 +191,5 @@ class ResultAnswer(Answer):
                 )
                 for output in found.step_outputs
             ),
+            pull_request=found.pull_request and found.pull_request.url,
         )

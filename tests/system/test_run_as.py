@@ -458,6 +458,55 @@ def test_publish_uses_nothing_the_agent_prepared(site: Installation) -> None:
     _as_agent("rm -rf /tmp/mandor-traps /tmp/mandor-elsewhere trap")
 
 
+def _with_bot(site: Installation, github: Any) -> None:
+    """Let mandor act as an App on a GitHub of its own, which also has the repository."""
+    (site.folder / "github" / "owner").mkdir(parents=True)
+    (site.folder / "github" / "owner" / "app.git").symlink_to(site.origin)
+    github.repositories_folder = site.folder / "github"
+    key = site.folder / "app.pem"
+    key.write_text(github.private_key)
+    key.chmod(0o600)
+    settings = "{client_id: Iv23liExample, credential_ref: 'file://app.pem', act_as: {push: bot}}"
+    with (site.folder / "mandor.yaml").open("a") as config:
+        config.write(f"plugins: {{settings: {{github: {settings}}}}}\n")
+
+
+def test_bot_pushes_what_the_agent_did(site: Installation, github: Any) -> None:
+    _with_bot(site, github)
+    operation = site.start()
+    assert site.work(operation) == "succeeded"
+    site.run("operation", "publish", operation, "--message", "x", "--branch", "feat/1")
+    who = "octoapp[bot] <4711+octoapp[bot]@users.noreply.github.com>"
+    assert _git(site.origin, "log", "-1", "--format=%an <%ae>|%cn <%ce>", "feat/1") == (
+        f"{who}|{who}"
+    )
+    # The step of the agents' user has no token, and the one of mandor is in none of its files.
+    tokens = [token for token in github._tokens if token.startswith("ghs_")]
+    assert tokens
+    found = _as_agent('grep -rlF "$1" mandor || true', tokens[-1])
+    assert found == ""
+
+
+def test_step_of_the_other_user_cannot_act_on_github(site: Installation, github: Any) -> None:
+    _with_bot(site, github)
+    # Even a step that can reach the configuration and the command must not get further.
+    _open_to_others(site.folder)
+    _open_to_others(MANDOR.parent)
+    file = site.folder / ".specify" / "workflows" / "feature" / "workflow.yml"
+    file.write_text(
+        GATED[: GATED.index("steps:")] + "steps:\n  - id: tell\n    type: shell\n    run: |\n"
+        f"      echo hello | {MANDOR} github comment 1 --body-file -\n"
+    )
+    operation = site.start("feature")
+    assert site.work(operation) == "failed"
+    status = site.status(operation)
+    assert "stopped at step tell: " in status
+    assert (
+        "    ACTOR_NOT_AVAILABLE: a workflow cannot act on GitHub while `run_as` is set" in status
+    )
+    assert github.requests == []
+
+
 def test_hook_of_the_clone_can_refuse_the_push(site: Installation) -> None:
     operation = site.start()
     assert site.work(operation) == "succeeded"

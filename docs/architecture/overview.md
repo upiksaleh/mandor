@@ -29,7 +29,7 @@ A test enforces the table. It keeps two promises:
 3. The worker claims it with a lease and asks the runner for a git worktree. When agents run as a system user of their own, the worktree belongs to a repository of that user, and mandor only reaches it through commands it runs as that user.
 4. The workflow engine works in that worktree. It ends, fails, or returns a gate, which makes the operation wait for approval again.
 5. The worker stores the outcome. A worker that dies leaves its lease behind, and the next one cleans up.
-6. `mandor operation publish` hands the worktree to a publisher, which pushes it as a branch.
+6. `mandor operation publish`, or a step of the workflow, hands the worktree to a publisher, which commits and pushes it as a branch.
 
 Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them, starting with the event that asked for the operation if there was one.
 
@@ -46,6 +46,14 @@ Every step writes an audit record in the transaction that changes the state. `ma
 3. `ResourceService.apply` gets the plan the operator saw. For each change it stores a run, looks once more, and only sends the change when nothing is different by then. The ID of the run is the operation ID in the audit log.
 4. The answer of the vendor becomes the new state. When mandor ends before it knows the answer, the resource stays `planned`, and the next look finds out what became of it.
 5. A prompt gets the name of a resource from the database when an operation starts, so it can only name one that mandor has seen.
+
+## The life of an action on GitHub
+
+1. `mandor github` creates a `Place`. In a workflow, the variable `MANDOR_OPERATION` names the operation, which knows the repository. Otherwise the operator names it.
+2. `ActionService` makes a key of the operation, the kind of action, and its content. When it was stored as done before, that is the answer already.
+3. The code host, which is a plugin, signs in as the identity the settings or the command chose, and tells whom GitHub will show. Only now the action is stored as started.
+4. The code host sends it, with the key hidden in the text. After a broken connection, or when an earlier attempt never ended, mandor looks for the key first. A pull request is found by its branch.
+5. The address is stored and printed. The texts themselves are never stored.
 
 ## The life of an event
 

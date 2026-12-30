@@ -8,7 +8,7 @@ You need a mandor that can already [run an agent](first-run.md), and admin acces
 
 - **Whoever adds the label starts your agent.** On GitHub this takes the triage role or more. An issue form is the exception: it adds its labels for everybody who opens an issue. That is why mandor ignores a label added by the author of the issue, unless the author is an owner, member, or collaborator.
 - **Others write what your agent reads.** For a public repository, set `approval: before_run` in the workflow. mandor then shows you the whole prompt [before any agent starts](multi-step-workflows.md#wait-for-your-approval).
-- **mandor does not answer on GitHub.** You follow the work with the `mandor` command.
+- **Most workflows do not answer on GitHub.** You follow them with the `mandor` command. The example `issue-to-pr` comments on the issue and [opens a pull request](issue-to-pull-request.md).
 
 ## Steps
 

@@ -43,6 +43,44 @@ def test_doctor_names_the_bot(with_app: Path) -> None:
     assert _doctor(with_app) == ["ok    github: mandor acts as github:octoapp[bot]"]
 
 
+def test_example_of_init_only_has_to_be_uncommented(tmp_path: Path) -> None:
+    path = tmp_path / "mandor.yaml"
+    assert _invoke(path, "init").exit_code == 0
+    head, example = path.read_text().split("  # settings:\n")
+    settings, rest = example.split("\n\n", 1)
+    path.write_text(f"{head}  settings:\n{settings.replace('  # ', '  ')}\n\n{rest}")
+    assert _invoke(path, "config", "validate").exit_code == 0
+    assert Container(path).load_config().plugin_settings == {
+        "github": {
+            "client_id": "Iv23liExample",
+            "credential_ref": "file://~/.config/mandor/github-app.pem",
+            "act_as": {"default": "bot", "push": "user"},
+        }
+    }
+
+
+def test_doctor_names_everybody_mandor_acts_as(with_app: Path) -> None:
+    with with_app.open("a") as file:
+        file.write("      act_as: {comment: user-bot}\n")
+    lines = [line for line in _invoke(with_app, "doctor").stdout.splitlines() if " github" in line]
+    assert lines == [
+        "ok    github: mandor acts as github:octoapp[bot]",
+        "fail  github user-bot: nobody is logged in for user-bot; run `mandor github login`",
+    ]
+    assert _invoke(with_app, "github", "login").exit_code == 0
+    lines = [line for line in _invoke(with_app, "doctor").stdout.splitlines() if " github" in line]
+    assert lines[1:] == ["ok    github user-bot: mandor acts as github:octocat via octoapp"]
+
+
+def test_doctor_does_not_miss_a_bot_nobody_uses(config_file: Path, github: Any) -> None:
+    assert _invoke(config_file, "db", "migrate").exit_code == 0
+    with config_file.open("a") as file:
+        file.write("plugins: {settings: {github: {act_as: {default: user}}}}\n")
+    lines = [line for line in _invoke(config_file, "doctor").stdout.splitlines()]
+    assert not [line for line in lines if " github: " in line]
+    assert [line for line in lines if " github user: " in line]
+
+
 def test_doctor_asks_nobody_without_settings(config_file: Path, github: Any) -> None:
     assert _doctor(config_file) == []
     assert github.requests == []

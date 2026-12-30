@@ -135,7 +135,10 @@ def github(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGitHub]:
     """A GitHub of its own, which commands in this process talk to instead of the real one."""
     github = FakeGitHub()
     monkeypatch.setattr("mandor.plugins.github.api.BASE_URL", github.url)
+    monkeypatch.setattr("mandor.plugins.github.api.WEB_URL", github.url)
+    monkeypatch.setattr("mandor.plugins.github.api._PAUSES", (0, 0, 0))
     monkeypatch.setattr("mandor.plugins.github.resources._PAUSE_SECONDS", 0)
+    monkeypatch.setattr("mandor.core.actions.service._PAUSES", (0, 0, 0))
     yield github
     github.close()
 

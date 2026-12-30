@@ -524,6 +524,16 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "pull_request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -536,7 +546,8 @@
         "uncommitted",
         "uncommitted_total",
         "output",
-        "steps"
+        "steps",
+        "pull_request"
       ],
       "type": "object"
     },

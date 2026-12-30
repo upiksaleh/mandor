@@ -15,10 +15,13 @@ from mandor.plugins.local_runner import process as processes
 from mandor.plugins.local_runner.git import AgentRepository, GitClone
 from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk import (
+    CONFIG_VARIABLE,
+    OPERATION_VARIABLE,
     Changes,
     CheckResult,
     CheckStatus,
     ErrorCode,
+    GitAccess,
     MandorError,
     OnStart,
     ProcessIdentity,
@@ -60,7 +63,11 @@ def agent_environment(
         elif name in environment:
             result[name] = environment[name]
     # Settings and secrets of mandor stay here, even when a profile asks for them.
-    return {name: value for name, value in result.items() if not name.upper().startswith("MANDOR_")}
+    return {
+        name: value
+        for name, value in result.items()
+        if not name.upper().startswith("MANDOR_") or name in (CONFIG_VARIABLE, OPERATION_VARIABLE)
+    }
 
 
 class LocalWorktree:
@@ -118,9 +125,11 @@ class LocalWorktree:
             raise self._gone()
         return await self._open_git(timeout_seconds, Event()).changes(self.path, base_commit)
 
-    async def push(self, commit: str, *, timeout_seconds: float) -> tuple[int, str, str]:
+    async def push(
+        self, commit: str, branch: str, access: GitAccess | None, *, timeout_seconds: float
+    ) -> tuple[int, str, str]:
         git = self._open_git(timeout_seconds, Event())
-        return await git.push(self.path, commit, self.branch)
+        return await git.push(self.path, commit, branch, access)
 
     def _is_gone(self) -> bool:
         # The folder of another user cannot be looked at. Entering it tells the same later.

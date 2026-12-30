@@ -9,6 +9,11 @@ from mandor.sdk.check import CheckResult
 from mandor.sdk.repository import RepositorySpec
 from mandor.sdk.runner import OnStart, Probe, Worktree
 
+CONFIG_VARIABLE = "MANDOR_CONFIG"
+"""Names the configuration file in use, for steps that run a command of mandor."""
+OPERATION_VARIABLE = "MANDOR_OPERATION"
+"""Names the operation such a command works for."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WorkflowStep:

@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock
@@ -10,9 +12,11 @@ from mandor.core.operations.model import (
 )
 from mandor.core.projects.model import Project
 from mandor.core.unit_of_work import UnitOfWorkFactory
+from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.publisher import Published, Publisher
-from mandor.sdk.runner import Runner
+from mandor.sdk.repository import RepositorySpec
+from mandor.sdk.runner import GitAccess, Runner
 
 
 class OperationPublish:
@@ -21,19 +25,31 @@ class OperationPublish:
         unit_of_work: UnitOfWorkFactory,
         runner: Runner,
         publisher: Publisher,
+        hosts: Mapping[str, CodeHost],
         clock: Clock,
         ids: IdGenerator,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._runner = runner
         self._publisher = publisher
+        self._hosts = hosts
         self._clock = clock
         self._ids = ids
 
-    async def publish(self, operation_id: str, message: str | None, caller: Caller) -> Published:
-        """Send the work of a succeeded operation. Asking for it is the approval.
+    async def publish(
+        self,
+        operation_id: str,
+        message: str | None,
+        caller: Caller,
+        *,
+        branch: str | None = None,
+        identity: str | None = None,
+        in_workflow: bool = False,
+    ) -> Published:
+        """Send the work of an operation, as `branch` or else as one named after the operation.
 
-        Repeating it sends nothing twice.
+        For an operator, asking for it once the operation succeeded is the approval. A step of
+        the workflow asks while the operation runs. Repeating it sends nothing twice.
         """
         async with self._unit_of_work() as uow:
             operation = await uow.operations.find(operation_id)
@@ -41,41 +57,39 @@ class OperationPublish:
                 raise operation_not_found(operation_id)
             run = await uow.runs.find(operation.operation_id)
             project = await uow.projects.find(operation.project)
+        actor = None
         try:
-            published = await self._publish(message, operation, run, project)
+            _require_state(operation, in_workflow=in_workflow)
+            repository, base_commit = _place(operation, run, project)
+            branch = branch or self._runner.worktree(operation_id, repository).branch
+            require_other_branch(branch, repository)
+            access = await self._access(repository, identity)
+            # Whose the credentials of git are is up to the operator, and git does not tell.
+            actor = access.actor if access else f"the git credentials of {caller.requester}"
+            worktree = self._runner.worktree(operation_id, repository)
+            published = await self._publisher.publish(
+                worktree, base_commit, message, branch, access
+            )
         except MandorError as error:
-            await self._record(caller, operation, "refused", error=error.code)
+            await self._record(caller, operation, "refused", actor, error=error.code)
             raise
         summary = f"branch {published.branch} at {published.commit}, commits: {published.commits}"
         policy = "asked for by an operator, after the operation succeeded"
-        await self._record(caller, operation, "succeeded", summary=summary, policy=policy)
+        if in_workflow:
+            policy = "a step of its workflow asked for it"
+        await self._record(caller, operation, "succeeded", actor, summary=summary, policy=policy)
         return published
 
-    async def _publish(
-        self,
-        message: str | None,
-        operation: Operation,
-        run: OperationRun | None,
-        project: Project | None,
-    ) -> Published:
-        if operation.state is not OperationState.SUCCEEDED:
-            raise MandorError(
-                ErrorCode.PUBLISH_POLICY_BLOCKED,
-                f"only a succeeded operation can be published, and {operation.operation_id} "
-                f"is {operation.state}",
-                details={"operation": operation.operation_id, "state": str(operation.state)},
-            )
-        if run is None or run.base_commit is None or project is None:
-            raise LookupError(f"{operation.operation_id} succeeded without a run or project")
-        repository = project.repository(operation.repository)
-        worktree = self._runner.worktree(operation.operation_id, repository)
-        return await self._publisher.publish(worktree, run.base_commit, message)
+    async def _access(self, repository: RepositorySpec, identity: str | None) -> GitAccess | None:
+        host = self._hosts.get(repository.provider)
+        return await host.git_access(repository.external_ref, identity) if host else None
 
     async def _record(
         self,
         caller: Caller,
         operation: Operation,
         result: str,
+        actor: str | None,
         *,
         summary: str | None = None,
         policy: str | None = None,
@@ -94,9 +108,42 @@ class OperationPublish:
                     agent=operation.agent,
                     project=operation.project,
                     repository=operation.repository,
+                    effective_actor=actor,
                     input_summary=summary,
                     policy_decision=policy,
                     error=error,
                 )
             )
             await uow.commit()
+
+
+def require_other_branch(name: str, repository: RepositorySpec) -> None:
+    """Keep work out of the default branch. Its name in other letters could only confuse."""
+    if name.casefold() == repository.default_branch.casefold():
+        raise MandorError(
+            ErrorCode.PUBLISH_POLICY_BLOCKED,
+            f"nothing was published: {name} is the default branch of {repository.name}; "
+            "name another one",
+            details={"branch": name},
+        )
+
+
+def _require_state(operation: Operation, *, in_workflow: bool) -> None:
+    if operation.state is (OperationState.RUNNING if in_workflow else OperationState.SUCCEEDED):
+        return
+    rule = "a workflow can only publish while its operation is running"
+    if not in_workflow:
+        rule = "only a succeeded operation can be published"
+    raise MandorError(
+        ErrorCode.PUBLISH_POLICY_BLOCKED,
+        f"{rule}, and {operation.operation_id} is {operation.state}",
+        details={"operation": operation.operation_id, "state": str(operation.state)},
+    )
+
+
+def _place(
+    operation: Operation, run: OperationRun | None, project: Project | None
+) -> tuple[RepositorySpec, str]:
+    if run is None or run.base_commit is None or project is None:
+        raise LookupError(f"{operation.operation_id} has no worktree or project")
+    return project.repository(operation.repository), run.base_commit

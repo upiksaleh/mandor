@@ -1,4 +1,7 @@
-"""Checks of the installation. None of them may write anything."""
+"""Checks of the installation. None of them may write anything.
+
+Whoever keeps a login for mandor may renew it, though, because it could not be checked otherwise.
+"""
 
 import asyncio
 import os
@@ -12,6 +15,7 @@ from typing import Any, cast
 from mandor.config.loader import LoadedConfig
 from mandor.core.workflows.model import Definitions
 from mandor.sdk.check import CheckResult, CheckStatus
+from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import MandorError
 from mandor.sdk.resource_provider import ResourceProvider
 from mandor.sdk.runner import Runner
@@ -52,6 +56,7 @@ def diagnose(
     runner: Runner,
     engines: Mapping[str, WorkflowEngine],
     providers: Mapping[str, ResourceProvider],
+    code_hosts: Mapping[str, CodeHost],
     load: Callable[[], Definitions],
 ) -> DoctorReport:
     git = _check_git()
@@ -65,6 +70,7 @@ def diagnose(
             _check_worker(config.data_path),
             *_check_runner(config, runner),
             *_check_providers(providers),
+            *(result for host in code_hosts.values() for result in asyncio.run(host.check())),
         )
     )
 
@@ -160,8 +166,9 @@ def _check_runner(config: LoadedConfig, runner: Runner) -> Iterator[CheckResult]
         yield CheckResult(
             "approvals",
             CheckStatus.WARN,
-            "agents run as you and could approve their own work; only their sandbox prevents it, "
-            "so keep the sandbox options in every agent profile, or set `run_as` under `runner`",
+            "agents run as you, so they can read your credentials; only their sandbox keeps them "
+            "from approving their own work and from acting on GitHub as you or your bot, so keep "
+            "the sandbox options in every agent profile, or set `run_as` under `runner`",
         )
     elif own and own.status is CheckStatus.OK:
         path = str(config.database_path)

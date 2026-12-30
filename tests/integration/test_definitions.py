@@ -36,7 +36,9 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
     assert (result.exit_code, result.stderr) == (0, "")
     listed = _invoke(initialized, "workflow", "list").stdout
     assert listed == (
-        "feature: prompt implement, role developer\nimplement: prompt implement, role developer\n"
+        "feature: prompt implement, role developer\n"
+        "implement: prompt implement, role developer\n"
+        "issue-to-pr: prompt issue, role developer\n"
     )
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
     assert "  engine: builtin\n" in shown

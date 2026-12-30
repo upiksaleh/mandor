@@ -70,6 +70,25 @@ steps:
       {id: look, type: prompt, integration: codex, timeout: 60, capture: true, prompt: "{{ item }}"}
 """
 
+SHELL = """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - {id: look, type: shell, run: env >../../../seen}
+  - id: repeated
+    type: while
+    max_iterations: 1
+    condition: "{{ true }}"
+    steps:
+      - id: refuse
+        type: shell
+        run: |
+          for number in $(seq 30); do echo "line $number" >&2; done
+          printf '  \\033[31mCODE: because\\n' >&2; exit 3
+"""
+
 # Notes how it was called, then does what the test wrote for it.
 AGENT = """\
 #!{python}
@@ -164,7 +183,7 @@ def _work(config_file: Path) -> None:
         leases = OperationLeases(unit_of_work, clock, ids, requester="tester", runner="local")
         runner = ContractRunner(config.data_path, os.environ, grace_seconds=5)
         context = PluginContext(
-            data_path=config.data_path, project_path=config_file.parent, environment=os.environ
+            data_path=config.data_path, config_path=config_file, environment=os.environ
         )
         engines = {"speckit": SpecKitWorkflowEngine(context)}
         stop = asyncio.Event()
@@ -287,6 +306,35 @@ def test_resume_does_not_repeat_finished_steps(ready: Path) -> None:
     _work(ready)
     assert _state(ready, operation) == "succeeded"
     assert [name for name, _, _ in _calls(ready)] == ["claude", "codex", "codex", "claude"]
+
+
+def test_step_learns_what_it_works_for_and_nothing_secret(
+    ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _workflow(ready).write_text(SHELL)
+    monkeypatch.setenv("MANDOR_GITHUB_WEBHOOK_SECRET", "secret")
+    monkeypatch.setenv("MANDOR_CONFIG", "/somewhere/else.yaml")
+    operation = _start(ready)
+    _work(ready)
+    lines = (ready.parent / "seen").read_text().splitlines()
+    assert sorted(line for line in lines if line.startswith("MANDOR_")) == [
+        f"MANDOR_CONFIG={ready}",
+        f"MANDOR_OPERATION={operation}",
+    ]
+
+
+def test_reason_of_a_step_that_failed_is_shown(ready: Path) -> None:
+    _workflow(ready).write_text(SHELL)
+    operation = _start(ready)
+    _work(ready)
+    lines = _status(ready, operation).splitlines()
+    [start] = [number for number, line in enumerate(lines) if line.startswith("  error: ")]
+    assert lines[start] == (
+        "  error: RUNNER_EXECUTION_FAILED: workflow feature stopped at step refuse: "
+        "Shell command exited with code 3."
+    )
+    assert lines[start + 1] == "    line 12"
+    assert lines[start + 19 : start + 21] == ["    line 30", "      [31mCODE: because"]
 
 
 def test_run_of_a_killed_worker_is_interrupted_and_continues(

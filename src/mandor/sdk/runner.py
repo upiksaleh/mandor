@@ -8,6 +8,7 @@ from typing import Protocol
 
 from mandor.sdk.check import CheckResult
 from mandor.sdk.repository import RepositorySpec
+from mandor.sdk.secret import Secret
 
 
 class Halted(Exception):
@@ -59,6 +60,20 @@ class RunReport:
     """The last lines, exactly as the agent wrote them, so not safe for a terminal."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GitAccess:
+    """Lets git commit and push as somebody else than the user running mandor."""
+
+    actor: str
+    """Who the code host sees, such as `github:octocat`."""
+    url: str
+    """Where to push to. `origin` may lead to a key of the operator."""
+    username: str
+    token: Secret
+    author: tuple[str, str] | None
+    """Name and email address for commits, unless they stay those of the operator."""
+
+
 class Worktree(Protocol):
     """The folder of one operation, with a branch of its own.
 
@@ -104,11 +119,13 @@ class Worktree(Protocol):
         """
         ...
 
-    async def push(self, commit: str, *, timeout_seconds: float) -> tuple[int, str, str]:
-        """Send a commit to `origin`, as the branch of the operation and nothing else.
+    async def push(
+        self, commit: str, branch: str, access: GitAccess | None, *, timeout_seconds: float
+    ) -> tuple[int, str, str]:
+        """Send a commit to `origin` as this branch, and nothing else. It is never forced.
 
-        This uses the credentials of mandor, which agents never get. Returns what
-        `git push --porcelain` does.
+        Without `access`, git uses the credentials of mandor, which agents never get. Returns
+        what `git push --porcelain` does.
         """
         ...
 

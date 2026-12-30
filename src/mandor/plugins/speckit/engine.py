@@ -22,6 +22,8 @@ from mandor.plugins.speckit.definition import (
     steps_of,
 )
 from mandor.sdk import (
+    CONFIG_VARIABLE,
+    OPERATION_VARIABLE,
     CheckResult,
     CheckStatus,
     EngineJob,
@@ -43,6 +45,7 @@ _RUNS = f"{_WORKFLOWS}/runs"
 _FILE_SECONDS = 60
 _COMMON_FOLDER = ("--path-format=absolute", "--git-common-dir")
 _STATE_LIMIT = 50_000_000
+_SHOWN_LINES = 20
 # The files belong to the user agents run as, so these small scripts do all work on them.
 _HIDE = """\
 exec 2>&1
@@ -74,6 +77,7 @@ class SpecKitWorkflowEngine:
     """
 
     def __init__(self, context: PluginContext) -> None:
+        self._config_path = context.config_path
         self._project_path = context.project_path
 
     def load(self, workflow: str | None) -> EngineWorkflow:
@@ -193,7 +197,13 @@ class SpecKitWorkflowEngine:
         request = RunRequest(
             label="workflow",
             command=("specify", "workflow", *command, "--json"),
-            env=(*job.env, f"SPECKIT_WORKFLOW_RUN_ID={run_id}"),
+            env=(
+                *job.env,
+                f"SPECKIT_WORKFLOW_RUN_ID={run_id}",
+                # Neither is a secret. They tell a step that runs mandor what it works for.
+                f"{CONFIG_VARIABLE}={self._config_path}",
+                f"{OPERATION_VARIABLE}={job.operation_id}",
+            ),
             stdin="",
             timeout_seconds=job.timeout_seconds,
         )
@@ -212,7 +222,9 @@ class SpecKitWorkflowEngine:
         if status == "paused" and gate:
             return Gate(run_id=run_id, step=gate["step_id"], message=gate["message"] or "")
         reason = str(result.get("error") or status).strip().splitlines()[:1]
-        raise failed(f"workflow {name} stopped at step {step}: {''.join(reason)}")
+        message = f"workflow {name} stopped at step {step}: {''.join(reason)}"
+        state = await _read_state(job.worktree, run_id, halt)
+        raise failed("\n  ".join((message, *_errors_of(state, step))))
 
 
 async def _work_on_files(
@@ -298,6 +310,13 @@ async def _read_state(worktree: Worktree, run_id: str, halt: Event) -> dict[str,
         return None
     known = cast(dict[str, Any], state)
     return known if isinstance(known.get("status"), str) else None
+
+
+def _errors_of(state: dict[str, Any] | None, step: object) -> list[str]:
+    """Return the end of what a step wrote to standard error, which the log does not have."""
+    result = _mapping(_mapping((state or {}).get("step_results")).get(str(step)))
+    errors = _mapping(result.get("output")).get("stderr")
+    return errors.strip().splitlines()[-_SHOWN_LINES:] if isinstance(errors, str) else []
 
 
 def _mapping(value: object) -> dict[str, Any]:

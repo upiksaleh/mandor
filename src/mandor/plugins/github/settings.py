@@ -1,13 +1,41 @@
 """What `mandor.yaml` says about GitHub, under `plugins.settings.github`."""
 
 from collections.abc import Mapping
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from mandor.sdk import ErrorCode, MandorError
 
 SETTINGS = "plugins.settings.github"
+API_VERSION = "2026-03-10"
+
+Identity = Literal["bot", "user-bot", "user"]
+
+
+class ActAs(BaseModel):
+    """Who does what. A kind without an entry follows `default`, except for `push`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    default: Identity = "bot"
+    issue: Identity | None = None
+    comment: Identity | None = None
+    pull_request: Identity | None = None
+    push: Identity = "user"
+
+    @property
+    def signed_in(self) -> set[str]:
+        """Name every identity in use that has to sign in. A user needs nothing but git to push."""
+        used = {found or self.default for found in (self.issue, self.comment, self.pull_request)}
+        return used if self.push == "user" else used | {self.push}
 
 
 class GitHubSettings(BaseModel):
@@ -15,7 +43,17 @@ class GitHubSettings(BaseModel):
 
     client_id: Annotated[str, Field(min_length=1)] | None = None
     """Names a GitHub App. The credential is its private key then, and a token otherwise."""
-    credential_ref: Annotated[str, Field(pattern=r"^(env|file)://.+$")]
+    credential_ref: Annotated[str, Field(pattern=r"^(env|file)://.+$")] | None = Field(
+        default=None, validate_default=True
+    )
+    act_as: ActAs = ActAs()
+
+    @field_validator("credential_ref")
+    @classmethod
+    def _is_there_for_an_app(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None and info.data.get("client_id"):
+            raise ValueError("Field required, because client_id names a GitHub App")
+        return value
 
 
 def read_settings(settings: Mapping[str, object]) -> GitHubSettings:
@@ -39,3 +77,7 @@ def problems_of(error: ValidationError) -> list[str]:
         )
         for problem in error.errors(include_url=False, include_context=False, include_input=False)
     ]
+
+
+def no_actor(message: str) -> MandorError:
+    return MandorError(ErrorCode.ACTOR_NOT_AVAILABLE, message)

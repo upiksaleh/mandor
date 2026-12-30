@@ -22,7 +22,7 @@ A [GitHub App](https://docs.github.com/en/apps/creating-github-apps/about-creati
    | GitHub App name | The name of your bot. It appears next to each change, has at most 34 characters, and must not exist on GitHub yet |
    | Homepage URL | Any address, such as that of your repository |
    | Webhook: **Active** | Deselect it |
-   | Permissions, under the repository permissions: **Issues** | **Read & write** |
+   | Permissions, under the repository permissions: **Issues** | **Read & write**. To [open pull requests](issue-to-pull-request.md#choose-who-mandor-is) as well, choose the others now, too |
    | Where can this GitHub App be installed? | **Only on this account** |
 
    Then click **Create GitHub App**. [GitHub describes every field](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app).
@@ -58,6 +58,8 @@ A [GitHub App](https://docs.github.com/en/apps/creating-github-apps/about-creati
    ...
    ok    github: mandor acts as github:octoapp[bot]
    ```
+
+mandor always changes labels as this bot. For [everything else it does on GitHub](issue-to-pull-request.md#choose-who-mandor-is), you can choose somebody else.
 
 ### Use a token instead
 

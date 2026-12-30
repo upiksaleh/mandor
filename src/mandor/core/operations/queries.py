@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from mandor.core.actions.model import ExternalAction
 from mandor.core.approvals.model import Approval
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
@@ -47,6 +48,8 @@ class OperationStatus:
     """The step a workflow with several is at."""
     work_item: WorkItem | None = None
     step_outputs: tuple[StepOutput, ...] = ()
+    pull_request: ExternalAction | None = None
+    """The one its workflow opened."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +105,7 @@ class OperationQueries:
             run = await uow.runs.find(operation_id)
             snapshot = await uow.snapshots.find(operation_id)
             project = await uow.projects.find(operation.project)
+            pull_request = await uow.actions.pull_request_of(operation_id)
         approval, work_item = overview.approval, overview.work_item
         if run is None or run.base_commit is None or project is None:
             return OperationStatus(operation, None, approval, work_item=work_item)
@@ -115,7 +119,7 @@ class OperationQueries:
             outputs = await engine.step_outputs(
                 worktree, run.engine_run_id, snapshot.engine_definition
             )
-        return OperationStatus(operation, report, approval, step, work_item, outputs)
+        return OperationStatus(operation, report, approval, step, work_item, outputs, pull_request)
 
     async def history(self, operation_id: str, caller: Caller) -> OperationHistory:
         async with self._unit_of_work() as uow:

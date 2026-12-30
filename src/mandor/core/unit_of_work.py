@@ -2,6 +2,7 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Protocol, Self
 
+from mandor.core.actions.model import ActionRepository
 from mandor.core.agents.model import AgentRepository
 from mandor.core.approvals.model import ApprovalRepository
 from mandor.core.audit import AuditLog
@@ -18,6 +19,9 @@ from mandor.core.resources.model import ResourceRepository
 
 class UnitOfWork(Protocol):
     """One transaction. Leaving the block without `commit()` discards every change."""
+
+    @property
+    def actions(self) -> ActionRepository: ...
 
     @property
     def agents(self) -> AgentRepository: ...

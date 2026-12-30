@@ -94,17 +94,23 @@ def status(ctx: typer.Context, operation: str) -> None:
         item = status.work_item
         lines.append(f"  work item: {plain(f'{item.external_ref} {item.title}')}")
         lines.append(f"    {plain(item.url)}")
+    if status.pull_request:
+        lines.append(f"  pull request: {plain(status.pull_request.url or '')}")
     if status.step:
         lines.append(f"  step: {plain(status.step)}")
     if found.failure:
         retryable = " (retryable)" if found.failure.retryable else ""
-        lines.append(f"  error: {found.failure.code}: {plain(found.failure.message)}{retryable}")
+        reason, *details = [plain(line) for line in found.failure.message.splitlines()] or [""]
+        lines.append(f"  error: {found.failure.code}: {reason}{retryable}")
+        lines += [f"  {line}" for line in details]
     if status.report:
         lines += _render_report(status.report)
     if status.approval:
         decide = f"mandor approval approve {status.approval.approval_id}"
         lines.append(f"  next: review and decide with `{decide}`, or use `reject`")
-    if found.state in _NEXT:
+    if status.pull_request and found.state is OperationState.SUCCEEDED:
+        lines.append("  next: review the pull request")
+    elif found.state in _NEXT:
         lines.append(f"  next: {_NEXT[found.state].format(id=found.operation_id)}")
     for output in status.step_outputs:
         lines += _render_output(output)
@@ -147,13 +153,18 @@ def publish(
     message: Annotated[
         str | None, typer.Option(help="Commit what is not committed yet, with this message.")
     ] = None,
+    branch: Annotated[
+        str | None, typer.Option(help="Name of the branch. Default: mandor/<operation>.")
+    ] = None,
 ) -> None:
-    """Push the work of a succeeded operation to `origin`, as the branch of the operation."""
+    """Push the work of a succeeded operation to its repository, as a branch."""
     container = container_of(ctx)
 
     async def run() -> Published:
         async with container.application() as application:
-            return await application.operation_publish.publish(operation, message, container.caller)
+            return await application.operation_publish.publish(
+                operation, message, container.caller, branch=branch
+            )
 
     published = asyncio.run(run())
     how = "published" if published.is_new else "already published"

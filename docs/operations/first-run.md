@@ -45,7 +45,7 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
    bwrap --ro-bind / / --unshare-user --unshare-pid --proc /proc unshare -Ur true
    ```
 
-   [Troubleshoot sandboxing](https://code.claude.com/docs/en/sandbox-troubleshooting) describes what you can do about it. The sandbox of Codex is not affected.
+   [Troubleshoot sandboxing](https://code.claude.com/docs/en/sandbox-troubleshooting) describes what you can do about it. The sandbox of Codex is not affected. `mandor init` also wrote the profile `claude-on-host.yaml`, which starts Claude Code without a sandbox. Read what it says before you use it.
 
 2. Register the agent under the name it has in `mandor.yaml`:
 
@@ -112,7 +112,7 @@ $ mandor operation publish op_zt5gk5g35aey --message "feat: add the export"
 published mandor/op_zt5gk5g35aey (commits: 1, newest: 4f1c2d9a7b30)
 ```
 
-`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
+`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. Give the branch another name with `--branch`; the default branch is refused. A bot can [commit and push instead of you](issue-to-pull-request.md#choose-who-mandor-is). The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
 
 Only a succeeded operation can be published. Publishing again sends only what is new.
 
@@ -135,4 +135,4 @@ repositories:
 
 It runs once before the agent, in the worktree but outside the sandbox of the agent, and may take 10 minutes. When it fails, the agent does not start, and resuming the operation runs it again.
 
-Next, [let several agents work on a task](multi-step-workflows.md).
+Next, [let several agents work on a task](multi-step-workflows.md), and then [turn an issue into a pull request](issue-to-pull-request.md).

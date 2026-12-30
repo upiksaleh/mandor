@@ -34,6 +34,7 @@ The plugin API has version 0. Any release of mandor may change it.
    | `publishers` | `Publisher` | not selectable yet; mandor always uses `push_branch` |
    | `event_sources` | `EventSource` | `provider` of a repository in `mandor.yaml`, and the address `/webhooks/<name>` |
    | `resource_providers` | `ResourceProvider` | `provider` under `resources` in `mandor.yaml` |
+   | `code_hosts` | `CodeHost` | `provider` of a repository in `mandor.yaml` |
 
    mandor calls the class with a `PluginContext`. Import from `mandor.sdk` only: every other module can change without notice.
 
@@ -64,7 +65,7 @@ The plugin API has version 0. Any release of mandor may change it.
 ```console
 $ mandor plugin list
 builtin (mandor 0.1.0): workflow engine builtin
-github (mandor 0.1.0): event source github, resource provider github
+github (mandor 0.1.0): event source github, resource provider github, code host github
 local_runner (mandor 0.1.0): runner local
 push_branch (mandor 0.1.0): publisher push_branch
 speckit (mandor 0.1.0): workflow engine speckit

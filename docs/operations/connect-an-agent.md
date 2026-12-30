@@ -83,7 +83,7 @@ Programs that do not speak MCP get the same answers over HTTP:
 | `mandor_project_context` | `GET /api/v1/project-context?project=<project>` | the role of the agent, and the repositories |
 | `mandor_operation_status` | `GET /api/v1/operations`, `GET /api/v1/operations/<operation>` | the 20 newest operations, or one |
 | `mandor_prompt_context` | `GET /api/v1/operations/<operation>/prompt` | the prompt the operation was started with |
-| `mandor_operation_result` | `GET /api/v1/operations/<operation>/result` | worktree, branch, uncommitted files, the end of the output, and the answers of steps |
+| `mandor_operation_result` | `GET /api/v1/operations/<operation>/result` | worktree, branch, uncommitted files, the end of the output, the answers of steps, and the address of the pull request |
 
 ```console
 $ curl -H "Authorization: Bearer $MANDOR_AGENT_TOKEN" http://127.0.0.1:8000/api/v1/project-context

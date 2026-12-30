@@ -35,7 +35,7 @@ def resolve_target(
             raise agent_not_registered(request.agent)
     project = resolve_project(request.project, named, projects)
     agent = _agent(request.role, named, project, agents)
-    return Target(project, _repository(request.repository, project), agent)
+    return Target(project, resolve_repository(request.repository, project), agent)
 
 
 def resolve_project(
@@ -98,7 +98,8 @@ def _agent(
     return agents[holders[0]]
 
 
-def _repository(name: str | None, project: Project) -> RepositoryBinding:
+def resolve_repository(name: str | None, project: Project) -> RepositoryBinding:
+    """Return the named repository, or else the only one there is."""
     active = {binding.spec.name: binding for binding in project.repositories if binding.active}
     if name is None and len(active) == 1:
         return next(iter(active.values()))

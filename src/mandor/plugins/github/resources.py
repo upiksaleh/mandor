@@ -3,14 +3,14 @@
 import asyncio
 import time
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from pydantic import ValidationError
 
+from mandor.plugins.github.identities import Identities
 from mandor.plugins.github.labels import LabelAnswer, wanted_label
 from mandor.plugins.github.project_fields import wanted_field
-from mandor.plugins.github.settings import SETTINGS, problems_of, read_settings
+from mandor.plugins.github.settings import API_VERSION, problems_of, read_settings
 from mandor.sdk import (
     AppliedResource,
     ApplyResourceRequest,
@@ -29,9 +29,6 @@ from mandor.sdk import (
     ResourcePlan,
 )
 
-if TYPE_CHECKING:
-    from mandor.plugins.github.api import GitHubApi
-
 _PAUSE_SECONDS = 1
 _KINDS = {
     "label": KindCapabilities(in_repository=True, can_change=True),
@@ -45,16 +42,17 @@ _WANTED: Mapping[str, Callable[[str, Mapping[str, object]], dict[str, object]]] 
 
 class GitHubResources:
     provider_name = "github"
-    api_version = "2026-03-10"
+    api_version = API_VERSION
 
     def __init__(self, context: PluginContext) -> None:
-        self._context = context
         self._settings = read_settings(context.settings) if context.settings else None
-        self._api: GitHubApi | None = None
+        self._identities = Identities(context, self._settings)
         self._changed_at: float | None = None
 
     async def check(self) -> CheckResult | None:
-        if self._settings is None:
+        if self._settings is None or not (
+            self._settings.credential_ref or "bot" in self._settings.act_as.signed_in
+        ):
             return None
         try:
             message, status = f"mandor acts as {await self.actor()}", CheckStatus.OK
@@ -64,7 +62,7 @@ class GitHubResources:
         return CheckResult("github", status, message)
 
     async def actor(self) -> str:
-        return await self._connected().actor()
+        return await self._identities.actor("bot")
 
     async def capabilities(self) -> ResourceCapabilities:
         return ResourceCapabilities(_KINDS)
@@ -74,7 +72,8 @@ class GitHubResources:
         await self._pause()
         repository = _repository(request)
         path = f"/labels/{quote(request.name, safe='')}"
-        label = await self._connected().request(repository, "GET", path, LabelAnswer)
+        api = await self._identities.sign_in("bot")
+        label = await api.request(repository, "GET", path, LabelAnswer)
         return label.observed() if label else ObservedResource()
 
     async def plan(self, request: PlanResourceRequest) -> ResourcePlan:
@@ -100,7 +99,8 @@ class GitHubResources:
         if request.plan.action is PlanAction.CREATE:
             method, path, fields = "POST", "/labels", {"name": request.name, **fields}
         self._changed_at = time.monotonic()
-        label = await self._connected().request(repository, method, path, LabelAnswer, fields)
+        api = await self._identities.sign_in("bot")
+        label = await api.request(repository, method, path, LabelAnswer, fields)
         if label is None:
             # It was there a moment ago. This is how GitHub hides what somebody may not do.
             raise MandorError(
@@ -109,20 +109,6 @@ class GitHubResources:
                 'repository permission "Issues", read and write',
             )
         return AppliedResource(observed=label.observed())
-
-    def _connected(self) -> "GitHubApi":
-        """Read the credential, but only now that there is a use for it."""
-        if self._api is None:
-            if self._settings is None:
-                raise MandorError(
-                    ErrorCode.ACTOR_NOT_AVAILABLE,
-                    f"mandor cannot sign in to GitHub; set credential_ref under {SETTINGS}",
-                )
-            from mandor.plugins.github.api import GitHubApi
-
-            credential = self._context.secret(self._settings.credential_ref)
-            self._api = GitHubApi(credential, self._settings.client_id, self.api_version)
-        return self._api
 
     async def _pause(self) -> None:
         """Let a second pass between two changes, as GitHub asks for."""

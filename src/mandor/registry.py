@@ -6,6 +6,7 @@ from importlib.metadata import EntryPoint, entry_points
 
 from mandor.sdk import (
     API_VERSION,
+    CodeHost,
     ErrorCode,
     EventSource,
     MandorError,
@@ -38,6 +39,7 @@ class Extensions:
     publishers: Mapping[str, Publisher]
     event_sources: Mapping[str, EventSource]
     resource_providers: Mapping[str, ResourceProvider]
+    code_hosts: Mapping[str, CodeHost]
 
 
 def extensions(
@@ -56,6 +58,7 @@ def extensions(
         _provided(((p.name, p.plugin.publishers) for p in plugins), contexts),
         _provided(((p.name, p.plugin.event_sources) for p in plugins), contexts),
         _provided(((p.name, p.plugin.resource_providers) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.code_hosts) for p in plugins), contexts),
     )
 
 

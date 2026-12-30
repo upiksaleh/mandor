@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import EventSource
 from mandor.sdk.publisher import Publisher
@@ -22,13 +23,18 @@ class PluginContext:
 
     data_path: Path
     """Where files may be stored that belong to neither a project nor a repository."""
-    project_path: Path
-    """The folder of `mandor.yaml`."""
+    config_path: Path
+    """The `mandor.yaml` in use."""
     environment: Mapping[str, str] = field(repr=False)
     run_as: str | None = None
     """The system user agents have to run as, if not the one running mandor."""
     settings: Mapping[str, object] = field(default_factory=dict[str, object])
     """What `mandor.yaml` has for this plugin, unchecked. Raise `CONFIG_INVALID` for a mistake."""
+
+    @property
+    def project_path(self) -> Path:
+        """The folder of `mandor.yaml`."""
+        return self.config_path.parent
 
     def secret(self, ref: str) -> Secret:
         """Read what a `credential_ref` names: `env://NAME` or `file://<path>`.
@@ -79,4 +85,7 @@ class Plugin:
     )
     resource_providers: Mapping[str, Callable[[PluginContext], ResourceProvider]] = field(
         default_factory=dict[str, Callable[[PluginContext], ResourceProvider]]
+    )
+    code_hosts: Mapping[str, Callable[[PluginContext], CodeHost]] = field(
+        default_factory=dict[str, Callable[[PluginContext], CodeHost]]
     )

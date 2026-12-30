@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from functools import partial
@@ -198,10 +199,9 @@ async def test_publisher_needs_nothing_but_the_contract(ready: Path) -> None:
     base = await runner.prepare("op_1", repository, asyncio.Event())
     worktree = runner.worktree("op_1", repository)
     _write(worktree.path)
-    context = PluginContext(
-        data_path=config.data_path, project_path=ready.parent, environment=os.environ
-    )
-    published = await PushBranchPublisher(context).publish(worktree, base, "work")
+    context = PluginContext(data_path=config.data_path, config_path=ready, environment=os.environ)
+    publisher = PushBranchPublisher(context)
+    published = await publisher.publish(worktree, base, "work", "mandor/op_1", None)
     assert (published.branch, published.commits, published.is_new) == ("mandor/op_1", 1, True)
     assert _refs(ready)["refs/heads/mandor/op_1"] == published.commit
 
@@ -251,6 +251,39 @@ def test_refusal_of_a_hook_is_shown_and_keeps_the_work(ready: Path) -> None:
     assert "published" in _run(ready, "operation", "publish", operation)
 
 
+SSH = """\
+#!/bin/sh
+echo >>{folder}/attempts
+[ "$(wc -l <{folder}/attempts)" -gt {failures} ] || exit 255
+# The last argument is what would run on the other computer.
+for command; do :; done
+exec sh -c "$command"
+"""
+
+
+@pytest.mark.parametrize(("failures", "attempts"), [(2, 3), (9, 4)])
+def test_broken_connection_is_tried_again(
+    ready: Path, monkeypatch: pytest.MonkeyPatch, failures: int, attempts: int
+) -> None:
+    monkeypatch.setattr("mandor.plugins.push_branch._PAUSES", (0, 0, 0))
+    operation = _work(ready, _write)
+    before = _refs(ready)
+    ssh = ready.parent / "ssh"
+    ssh.write_text(SSH.format(folder=ready.parent, failures=failures))
+    ssh.chmod(0o755)
+    clone = ready.parent / "clone"
+    _git(clone, "config", "core.sshCommand", str(ssh))
+    _git(clone, "remote", "set-url", "origin", f"ssh://host{ready.parent}/origin")
+    arguments = (operation, "--message", "x")
+    if failures < attempts:
+        _run(ready, "operation", "publish", *arguments)
+        assert f"refs/heads/mandor/{operation}" in _refs(ready)
+    else:
+        assert "git push failed" in _refused(ready, *arguments)
+        assert _refs(ready) == before
+    assert len((ready.parent / "attempts").read_text().splitlines()) == attempts
+
+
 def test_branch_that_moved_is_not_overwritten(ready: Path) -> None:
     operation = _work(ready, _write)
     _run(ready, "operation", "publish", operation, "--message", "one")
@@ -280,6 +313,12 @@ def test_agent_cannot_redirect_the_push(ready: Path) -> None:
     _run(ready, "operation", "publish", operation, "--message", "x")
     assert not (ready.parent / "escaped").exists()
     assert f"refs/heads/mandor/{operation}" in _refs(ready)
+
+
+def test_removed_worktree_is_named_as_the_cause(ready: Path) -> None:
+    operation = _work(ready, _write)
+    shutil.rmtree(_worktree(ready, operation))
+    assert f"{operation} is gone" in _refused(ready, operation, "--message", "x")
 
 
 def test_unknown_operation_is_reported(ready: Path) -> None:

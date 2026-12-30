@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0012
+   revision after: 0013
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.
@@ -43,7 +43,7 @@ mandor project show <project>
 
 `doctor` prints `ok`, `warn`, or `fail` for each check, says how to fix what is wrong, and exits with status 1 when something failed. It never changes anything.
 
-Next, [run an agent](first-run.md). If mandor should also look after your labels on GitHub, [describe them](manage-labels.md).
+Next, [run an agent](first-run.md). After that, [turn an issue into a pull request](issue-to-pull-request.md).
 
 ## Configuration
 

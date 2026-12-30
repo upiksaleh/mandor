@@ -2,11 +2,12 @@
 # Build the wheel, install it with the example plugin in an empty environment, and use both the
 # way a new user would.
 set -eu
-page=$PWD/docs/operations/quick-start.md
+pages=$PWD/docs/operations
 example=$PWD/docs/plugin-api/echo
+tests=$PWD/tests
 folder=$(mktemp -d)
-worker=
-trap '[ -z "$worker" ] || kill "$worker" 2>/dev/null || :; rm -rf "$folder"' EXIT
+worker= github=
+trap 'kill $worker $github 2>/dev/null || :; rm -rf "$folder"' EXIT
 uv build --quiet --wheel --out-dir "$folder/dist"
 uv venv --quiet "$folder/venv"
 uv pip install --quiet --python "$folder/venv/bin/python" "$folder"/dist/*.whl "$example"
@@ -16,9 +17,53 @@ finish() {
 	tries=0
 	until mandor operation status "$1" | grep -q 'state: succeeded'; do
 		tries=$((tries + 1))
-		[ "$tries" -lt 20 ] || { mandor operation status "$1"; exit 1; }
+		[ "$tries" -lt 40 ] || { mandor operation status "$1"; exit 1; }
 		sleep 1
 	done
+}
+
+# Print the approval an operation asks for, once it does.
+approval_of() {
+	tries=0
+	until mandor approval list | grep "$1"; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 40 ] || { mandor operation status "$1" >&2; exit 1; }
+		sleep 1
+	done | cut -d' ' -f1
+}
+
+# Print the commands of a page, and a command for each part of mandor.yaml it shows, so that the
+# page always works as written. Blocks marked "console" or "yml" only show something.
+steps_of() {
+	awk -v clone="$folder/app" '
+		/^ *```/ {
+			if (is_yaml) print "YAML"
+			is_yaml = /yaml$/
+			is_shown = is_yaml || /sh$/
+			is_first = is_yaml
+			next
+		}
+		!is_shown || /uv tool install/ { next }
+		{
+			sub(/^   /, "")
+			while (sub(/\\$/, "") && (getline more) > 0) { sub(/^ +/, "", more); $0 = $0 more }
+			gsub("/home/ada/app", clone)
+			gsub(/op_[a-z2-7]+/, "$operation")
+			gsub(/apr_[a-z2-7]+/, "$approval")
+		}
+		is_first {
+			# This section is there already, and the page says to replace it.
+			if (/^plugins:/) print "sed -i.old \"/^plugins:/,/^\\$/d\" mandor.yaml"
+			print "cat >>mandor.yaml <<YAML"
+			is_first = 0
+		}
+		/^mandor worker run/ { $0 = $0 " & worker=$!" }
+		/^mandor workflow run/ { $0 = "operation=$(" $0 ")" }
+		/^mandor approval list/ { $0 = "approval=$(approval_of \"$operation\")" }
+		/^mandor approval approve/ { $0 = $0 " --yes" }
+		/^mandor operation status/ { sub("mandor operation status", "finish") }
+		{ print }
+	' "$pages/$1" >"$folder/steps"
 }
 
 # What the quick start asks for: a clone with an origin, a name, and an agent.
@@ -34,29 +79,37 @@ git -C "$folder/app" push --quiet origin main
 printf '#!/bin/sh\necho hello >hello.txt\n' >"$folder/venv/bin/claude"
 chmod +x "$folder/venv/bin/claude"
 
-# The commands and the YAML of the page itself, so that it always works as written.
-awk -v clone="$folder/app" '
-	/^ *```/ {
-		if (is_yaml) print "YAML"
-		is_yaml = /yaml$/
-		is_shown = is_yaml || /sh$/
-		if (is_yaml) print "cat >>mandor.yaml <<YAML"
-		next
-	}
-	!is_shown || /uv tool install/ { next }
-	{
-		sub(/^   /, "")
-		gsub("/home/ada/app", clone)
-		gsub("op_apzycrhcmlff", "$operation")
-	}
-	/^mandor worker run/ { $0 = $0 " & worker=$!" }
-	/^mandor workflow run/ { $0 = "operation=$(" $0 ")" }
-	/^mandor operation status/ { sub("mandor operation status", "finish") }
-	{ print }
-' "$page" >"$folder/steps"
+steps_of quick-start.md
 . "$folder/steps"
 git -C "$folder/origin" show "mandor/$operation:hello.txt" | grep -q hello
 echo "the quick start published $operation"
+kill "$worker"
+wait "$worker"
+
+# What the guide for pull requests asks for on top of that: an App, an issue 12, and a second agent.
+mkdir -p "$folder/github/owner" "$HOME/.config/mandor"
+ln -s "$folder/origin" "$folder/github/owner/app.git"
+"$folder/venv/bin/python" "$tests/fake_github.py" "$folder/github" &
+github=$!
+until [ -x "$folder/github/bin/mandor" ]; do sleep 0.1; done
+cp "$folder/github/github-app.pem" "$HOME/.config/mandor/"
+cat >"$folder/venv/bin/claude" <<'AGENT'
+#!/bin/sh
+case $2 in
+*"write a short plan"*) printf 'Branch: feat/12-say-goodbye\nCommit: feat: say goodbye\n' ;;
+*) echo goodbye >goodbye.txt ;;
+esac
+AGENT
+printf '#!/bin/sh\necho "VERDICT: APPROVED"\n' >"$folder/venv/bin/codex"
+chmod +x "$folder/venv/bin/codex"
+PATH="$folder/github/bin:$PATH"
+mandor worker run &
+worker=$!
+steps_of issue-to-pull-request.md
+. "$folder/steps"
+mandor operation status "$operation" | grep 'pull request: https://github.com/owner/app/pull/13'
+git -C "$folder/origin" show feat/12-say-goodbye:goodbye.txt | grep -q goodbye
+echo "the guide for pull requests opened one for $operation"
 kill "$worker"
 wait "$worker"
 

@@ -12,6 +12,7 @@ from mandor.cli.context import container_of
 from mandor.cli.db import db_app
 from mandor.cli.errors import ErrorReportingGroup
 from mandor.cli.event import event_app
+from mandor.cli.github import github_app
 from mandor.cli.operation import operation_app
 from mandor.cli.plugin import plugin_app
 from mandor.cli.project import project_app
@@ -46,6 +47,9 @@ app.add_typer(db_app, name="db")
 
 
 app.add_typer(event_app, name="event")
+
+
+app.add_typer(github_app, name="github")
 
 
 app.add_typer(operation_app, name="operation")

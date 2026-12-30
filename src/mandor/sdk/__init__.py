@@ -1,6 +1,17 @@
 """Everything a plugin may use. Any other module of mandor can change without notice."""
 
 from mandor.sdk.check import CheckResult, CheckStatus
+from mandor.sdk.code_host import (
+    CodeHost,
+    Created,
+    CreateRequest,
+    NewComment,
+    NewIssue,
+    NewItem,
+    NewPullRequest,
+    Review,
+    ReviewComment,
+)
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import EventSource, IncomingEvent, WorkItemContent
 from mandor.sdk.plugin import API_VERSION, Plugin, PluginContext
@@ -21,6 +32,7 @@ from mandor.sdk.resource_provider import (
 )
 from mandor.sdk.runner import (
     Changes,
+    GitAccess,
     Halted,
     OnStart,
     Probe,
@@ -32,6 +44,8 @@ from mandor.sdk.runner import (
 )
 from mandor.sdk.secret import Secret
 from mandor.sdk.workflow_engine import (
+    CONFIG_VARIABLE,
+    OPERATION_VARIABLE,
     EngineJob,
     EngineWorkflow,
     Gate,
@@ -43,21 +57,31 @@ from mandor.sdk.yaml_mapping import parse_mapping
 
 __all__ = [
     "API_VERSION",
+    "CONFIG_VARIABLE",
+    "OPERATION_VARIABLE",
     "AppliedResource",
     "ApplyResourceRequest",
     "Changes",
     "CheckResult",
     "CheckStatus",
+    "CodeHost",
+    "CreateRequest",
+    "Created",
     "EngineJob",
     "EngineWorkflow",
     "ErrorCode",
     "EventSource",
     "FieldChange",
     "Gate",
+    "GitAccess",
     "Halted",
     "IncomingEvent",
     "KindCapabilities",
     "MandorError",
+    "NewComment",
+    "NewIssue",
+    "NewItem",
+    "NewPullRequest",
     "ObserveResourceRequest",
     "ObservedResource",
     "OnStart",
@@ -73,6 +97,8 @@ __all__ = [
     "ResourceCapabilities",
     "ResourcePlan",
     "ResourceProvider",
+    "Review",
+    "ReviewComment",
     "RunReport",
     "RunRequest",
     "Runner",

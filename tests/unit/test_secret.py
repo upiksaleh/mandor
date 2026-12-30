@@ -9,7 +9,9 @@ VALUE = "ghp_0123456789secret"
 
 
 def _context(folder: Path, **environment: str) -> PluginContext:
-    return PluginContext(data_path=folder, project_path=folder, environment=environment)
+    return PluginContext(
+        data_path=folder, config_path=folder / "mandor.yaml", environment=environment
+    )
 
 
 def _refusal(context: PluginContext, ref: str) -> MandorError:
