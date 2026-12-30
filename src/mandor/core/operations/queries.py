@@ -125,7 +125,10 @@ class OperationQueries:
                 return OperationHistory(None, tuple(records))
             operation = await _find(uow, operation_id, caller)
             events = await uow.operations.events(operation_id)
-        entries = sorted([*events, *records], key=lambda entry: entry.occurred_at)
+            request = await uow.audit.of_request(operation.correlation_id)
+        # The event that asked for the operation was there before the operation had an ID.
+        received = [record for record in request if record.command == "receive_event"]
+        entries = sorted([*received, *events, *records], key=lambda entry: entry.occurred_at)
         return OperationHistory(operation, tuple(entries))
 
 

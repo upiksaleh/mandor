@@ -87,6 +87,7 @@ class OperationControl:
                 agent=operation.agent,
                 project=operation.project,
                 repository=operation.repository,
+                policy_decision="asked for by an operator",
             )
         )
         await uow.commit()

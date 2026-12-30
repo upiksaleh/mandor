@@ -137,6 +137,7 @@ class ApprovalService:
                     repository=operation.repository,
                     input_reference=evidence,
                     input_summary=f"approval {approval.approval_id} {subject(approval)}",
+                    policy_decision="decided by an operator",
                 )
             )
             await uow.commit()

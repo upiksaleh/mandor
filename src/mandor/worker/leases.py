@@ -171,6 +171,7 @@ class OperationLeases:
                     project=operation.project,
                     repository=operation.repository,
                     input_summary=summary,
+                    policy_decision="the operation was queued",
                     error=failure.code if failure else None,
                 )
             )

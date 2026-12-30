@@ -63,9 +63,10 @@ class EventService:
             projects = {project.name: project for project, _ in found}
             project = next(iter(projects.values())) if len(projects) == 1 else None
             refusal = _refusal(incoming, list(projects))
-            work_item = None
+            work_item = policy = None
             if project and not refusal:
                 work_item = await self._save_work_item(uow, project, source, incoming)
+                policy = f"{incoming.actor_ref} has a say in {incoming.repository_ref}"
             outcomes = (refusal,) if refusal else None if project else ()
             event = Event(
                 event_id=self._ids.new(IdPrefix.EVENT),
@@ -98,6 +99,7 @@ class EventService:
                     repository=event.repository,
                     input_reference=_digest(incoming),
                     input_summary=f"event {event.event_id} {event.event_type} {event.external_ref}",
+                    policy_decision=policy,
                     error=refusal.error if refusal else None,
                 )
             )

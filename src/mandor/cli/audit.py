@@ -40,6 +40,7 @@ def _render(entry: OperationEvent | AuditRecord) -> str:
         return f"{at}  state {entry.from_state or '-'} -> {entry.to_state}"
     lines = [f"{at}  {entry.command} {entry.result}, requested by {plain(entry.requester)}"]
     details = {
+        "agent": entry.agent,
         "runner": entry.runner,
         "actor": entry.effective_actor,
         "summary": entry.input_summary,

@@ -47,7 +47,8 @@ class OperationPublish:
             await self._record(caller, operation, "refused", error=error.code)
             raise
         summary = f"branch {published.branch} at {published.commit}, commits: {published.commits}"
-        await self._record(caller, operation, "succeeded", summary=summary)
+        policy = "asked for by an operator, after the operation succeeded"
+        await self._record(caller, operation, "succeeded", summary=summary, policy=policy)
         return published
 
     async def _publish(
@@ -77,6 +78,7 @@ class OperationPublish:
         result: str,
         *,
         summary: str | None = None,
+        policy: str | None = None,
         error: ErrorCode | None = None,
     ) -> None:
         async with self._unit_of_work() as uow:
@@ -93,6 +95,7 @@ class OperationPublish:
                     project=operation.project,
                     repository=operation.repository,
                     input_summary=summary,
+                    policy_decision=policy,
                     error=error,
                 )
             )

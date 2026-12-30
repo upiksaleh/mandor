@@ -211,6 +211,9 @@ def test_refused_workflow_does_not_stop_the_others(ready: Path) -> None:
         "  another: AGENT_REQUIRED: name an agent: no agent has role planner in project example",
         f"  implement: {started.operation_id}",
     ]
+    audit = _run(ready, "audit", "show", started.operation_id or "")
+    assert "receive_event succeeded, requested by github:octocat" in audit
+    assert "refused" not in audit
 
 
 def test_ambiguous_agent_is_explained(ready: Path) -> None:

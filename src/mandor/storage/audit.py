@@ -25,6 +25,11 @@ class SqlAuditLog:
             select(AuditRecordRow).where(AuditRecordRow.operation_id == operation_id)
         )
 
+    async def of_request(self, correlation_id: str) -> Sequence[AuditRecord]:
+        return await self._read(
+            select(AuditRecordRow).where(AuditRecordRow.correlation_id == correlation_id)
+        )
+
     async def _read(self, query: Select[AuditRecordRow]) -> Sequence[AuditRecord]:
         order = (AuditRecordRow.occurred_at, AuditRecordRow.audit_id)
         rows = await self._session.scalars(query.order_by(*order))
