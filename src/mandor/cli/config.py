@@ -1,3 +1,5 @@
+import asyncio
+
 import typer
 
 from mandor.cli.context import container_of
@@ -15,7 +17,7 @@ def validate(ctx: typer.Context) -> None:
     """Check the configuration and the files in `.mandor/` without touching the database."""
     container = container_of(ctx)
     path = container.load_config().path
-    for rule in container.load_definitions().workflows.values():
+    for rule in asyncio.run(container.load_definitions()).workflows.values():
         for warning in rule.engine_workflow.warnings if rule.engine_workflow else ():
             typer.echo(f"warning: {warning}")
     typer.echo(f"{path}: valid")

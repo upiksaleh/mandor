@@ -41,7 +41,7 @@ def test_validate_does_not_create_the_database(config_file: Path) -> None:
         ("        external_ref:", "        ref:", "projects.example.repositories.app.ref"),
         ("server:", "sever:", "sever"),
         ("  port: 8000", "  prot: 8000", "server.prot"),
-        ("projects:", "resources: {}\nprojects:", "resources"),
+        ("projects:", "resources: {wanted: []}\nprojects:", "resources.wanted"),
         ("        role: public", "        role: public\n        capabilities: []",
          "projects.example.repositories.app.capabilities"),
         ("version: 1\n", "", "version"),

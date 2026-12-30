@@ -16,7 +16,7 @@ ALLOWED = {
     "worker": {"core", "sdk", "structlog"},
     "storage": {"core", "sdk", "alembic", "sqlalchemy"},
     "config": {"core", "sdk", "pydantic", "pydantic_settings", "sqlalchemy"},
-    "plugins": {"sdk", "pydantic", "yaml"},
+    "plugins": {"sdk", "githubkit", "httpx2", "pydantic", "yaml"},
     "cli": {"app", "core", "sdk", "version", "typer"},
     "server": {
         "app",
@@ -81,6 +81,16 @@ def test_plugins_do_not_import_each_other() -> None:
         and name.split(".")[2] != path.relative_to(ROOT / "plugins").parts[0].removesuffix(".py")
     }
     assert found == {}
+
+
+def test_only_one_module_uses_the_library_for_github() -> None:
+    found = {
+        str(path.relative_to(ROOT))
+        for path in ROOT.rglob("*.py")
+        for name in _imported(path.read_text(encoding="utf-8"))
+        if name.split(".")[0] in ("githubkit", "httpx2")
+    }
+    assert found == {"plugins/github/api.py"}
 
 
 def test_rules_do_not_depend_on_use_cases() -> None:

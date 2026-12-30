@@ -1,4 +1,4 @@
-"""A workflow engine that writes the prompt to a file, and nothing else."""
+"""A workflow engine that writes the prompt to a file, and a provider that keeps notes in files."""
 
 from asyncio import Event
 from collections.abc import Awaitable, Callable
@@ -13,6 +13,7 @@ from mandor.sdk import (
     RunRequest,
     Worktree,
 )
+from mandor_echo.notes import Notes
 
 
 class EchoEngine:
@@ -52,4 +53,8 @@ class EchoEngine:
         return ()
 
 
-plugin = Plugin(api_version=API_VERSION, workflow_engines={"echo": EchoEngine})
+plugin = Plugin(
+    api_version=API_VERSION,
+    workflow_engines={"echo": EchoEngine},
+    resource_providers={"echo": Notes},
+)

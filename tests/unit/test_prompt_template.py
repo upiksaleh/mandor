@@ -46,6 +46,49 @@ def test_mistake_is_found_without_rendering(source: str, problem: str) -> None:
     assert found.startswith(problem)
 
 
+LABELS = {
+    "github": {"labels": {"ready_dev": ("name", "external_ref"), "__bug": ("name",)}},
+    "available": {"github": ("labels",)},
+}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "{{ resources.github.labels.ready_dev.name }}",
+        "{{ resources.github.labels['ready_dev']['external_ref'] }}",
+        "{{ resources.github.labels.__bug.name }}",
+        "{% for name in resources.available.github.labels %}{{ name }}{% endfor %}",
+    ],
+)
+def test_known_resources_are_accepted(source: str) -> None:
+    assert template_problems(source, {"resources": LABELS}) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    [
+        ("{{ resources.gitlab.labels.ready_dev.name }}", "unknown variable resources.gitlab"),
+        ("{{ resources.github.label.ready_dev.name }}", "unknown variable resources.github.label"),
+        ("{{ resources.github.labels.wrong.name }}",
+         "unknown variable resources.github.labels.wrong"),
+        ("{{ resources.github.labels.ready_dev.nama }}",
+         "unknown variable resources.github.labels.ready_dev.nama"),
+        ("{{ resources.available.github.label }}",
+         "unknown variable resources.available.github.label"),
+        ("{{ resources.github.labels.ready_dev }}", "resources.github.labels.ready_dev can only be "
+         "used as resources.github.labels.ready_dev.<field>"),
+        ("{% for label in resources.github.labels %}{% endfor %}", "resources.github.labels can "
+         "only be used as resources.github.labels.<field>"),
+        ("{% for key in 'ab' %}{{ resources.github.labels[key].name }}{% endfor %}",
+         "name the field of resources.github.labels directly"),
+        ("{{ resources.github.labels.ready_dev.name.__class__ }}", "__class__ is not accessible"),
+    ],
+)  # fmt: skip
+def test_mistake_is_found_at_every_level(source: str, problem: str) -> None:
+    assert template_problems(f"\n{source}", {"resources": LABELS}) == [f"line 2: {problem}"]
+
+
 def test_trigger_only_knows_the_work_item() -> None:
     source = "{{ work_item.title }} {{ work_item.labels | join(', ') }}"
     assert template_problems(source, WORK_ITEM_FIELDS) == []
@@ -58,6 +101,15 @@ def test_trigger_only_knows_the_work_item() -> None:
 def test_value_is_inserted_as_plain_text() -> None:
     value = "<b> & {{ operation.id }} {% raw %}\n"
     assert render("{{ input.items }}\n", {"input": {"items": value}}) == f"{value}\n"
+
+
+def test_error_in_place_of_a_value_is_raised_when_it_is_used() -> None:
+    error = MandorError(ErrorCode.RESOURCE_NOT_READY, "not yet")
+    context = {"resources": {"labels": {"ready": {"name": "x"}, "__late": error}}}
+    assert render("{{ resources.labels.ready.name }}", context) == "x"
+    with pytest.raises(MandorError) as caught:
+        render("{{ resources.labels.__late.name }}", context)
+    assert caught.value is error
 
 
 def test_absent_optional_value_is_reported_when_used() -> None:

@@ -15,6 +15,7 @@ from mandor.cli.event import event_app
 from mandor.cli.operation import operation_app
 from mandor.cli.plugin import plugin_app
 from mandor.cli.project import project_app
+from mandor.cli.resource import resource_app
 from mandor.cli.server import server_app
 from mandor.cli.worker import worker_app
 from mandor.cli.workflow import workflow_app
@@ -52,6 +53,9 @@ app.add_typer(operation_app, name="operation")
 
 app.add_typer(plugin_app, name="plugin")
 app.add_typer(project_app, name="project")
+
+
+app.add_typer(resource_app, name="resource")
 
 
 app.add_typer(server_app, name="server")

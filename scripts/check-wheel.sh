@@ -20,7 +20,12 @@ PATH="$folder/venv/bin:$PATH"
 mandor init
 cat >mandor.yaml <<YAML
 version: 1
-plugins: {enabled: [echo]}
+plugins:
+  enabled: [echo]
+  settings: {echo: {folder: notes}}
+resources:
+  desired:
+    - {provider: echo, kind: note, project: example, name: hello, spec: {text: Hello}}
 projects:
   example:
     repositories:
@@ -37,6 +42,8 @@ sed 's/^engine: .*/engine: echo/' .mandor/workflow-rules/implement.yaml >.mandor
 mandor db migrate
 mandor doctor
 mandor plugin list
+mandor resource apply --yes
+grep -q Hello notes/hello
 mandor agent register claude --client claude-code
 operation=$(mandor workflow run echo --project example --input task=hello)
 mandor worker run &

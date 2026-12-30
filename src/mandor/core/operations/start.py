@@ -1,5 +1,5 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mandor.core.approvals.model import request_approval
@@ -18,6 +18,8 @@ from mandor.core.operations.model import (
     transition,
 )
 from mandor.core.projects.resolution import Target, TargetRequest, resolve_target
+from mandor.core.resources.model import ManagedResource
+from mandor.core.resources.prompts import resource_context
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.core.workflows.model import (
     AgentProfile,
@@ -120,7 +122,10 @@ class OperationStart:
                 work_item_id=command.work_item_id,
             )
         )
-        snapshot = _snapshot(change.operation, definitions, rule, profile, target, inputs)
+        resources = await uow.resources.list()
+        snapshot = _snapshot(
+            change.operation, definitions, rule, profile, target, inputs, resources
+        )
         await uow.operations.save(change)
         waits = rule.approval is ApprovalMode.BEFORE_RUN
         last = OperationState.AWAITING_APPROVAL if waits else OperationState.QUEUED
@@ -192,6 +197,7 @@ def _snapshot(
     profile: AgentProfile,
     target: Target,
     inputs: dict[str, InputValue],
+    resources: Sequence[ManagedResource],
 ) -> PromptSnapshot:
     template = definitions.prompts[rule.prompt]
     repository = target.repository.spec
@@ -209,6 +215,9 @@ def _snapshot(
             "agent": {"name": target.agent.name, "role": rule.role},
             "operation": {"id": operation.operation_id, "workflow": rule.name},
             "input": inputs,
+            "resources": resource_context(
+                definitions.resources, resources, target.project, target.repository
+            ),
         },
     )
     if profile.instructions:

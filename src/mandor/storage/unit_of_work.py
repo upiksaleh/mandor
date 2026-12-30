@@ -14,6 +14,7 @@ from mandor.storage.operations import (
     SqlSnapshotRepository,
 )
 from mandor.storage.projects import SqlProjectRepository
+from mandor.storage.resources import SqlResourceRepository
 
 
 class SqlUnitOfWork:
@@ -26,6 +27,7 @@ class SqlUnitOfWork:
         self.idempotency = SqlIdempotencyKeys(self._session)
         self.operations = SqlOperationRepository(self._session)
         self.projects = SqlProjectRepository(self._session)
+        self.resources = SqlResourceRepository(self._session)
         self.runs = SqlRunRepository(self._session)
         self.snapshots = SqlSnapshotRepository(self._session)
         self.work_items = SqlWorkItemRepository(self._session)

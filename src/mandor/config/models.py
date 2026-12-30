@@ -1,9 +1,18 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import make_url
 from sqlalchemy.exc import ArgumentError
+
+from mandor.core.resources.model import Ownership
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -75,10 +84,25 @@ class ProjectEntry(Section):
 
 class PluginsEntry(Section):
     enabled: tuple[Text, ...] = ()
+    settings: dict[Text, dict[str, Any]] = {}
 
 
 class RunnerEntry(Section):
     run_as: Text | None = None
+
+
+class ResourceEntry(Section):
+    provider: Text
+    kind: Text
+    project: Text
+    repository: Text | None = None
+    name: Text
+    spec: dict[str, JsonValue] = {}
+    ownership: Ownership = Ownership.MANAGED
+
+
+class ResourcesEntry(Section):
+    desired: tuple[ResourceEntry, ...] = ()
 
 
 class Declarations(Section):
@@ -91,6 +115,7 @@ class Declarations(Section):
     plugins: PluginsEntry = PluginsEntry()
     runner: RunnerEntry = RunnerEntry()
     projects: dict[Text, ProjectEntry] = {}
+    resources: ResourcesEntry = ResourcesEntry()
 
 
 def problems_of(error: ValidationError) -> list[dict[str, str]]:

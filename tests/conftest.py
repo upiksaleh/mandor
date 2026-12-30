@@ -4,19 +4,21 @@ import os
 import socket
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import pytest
 from alembic import command
+from fake_github import TOKEN, FakeGitHub
 from sqlalchemy import Connection
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
 from mandor.storage import schema
 from mandor.storage.database import open_engine
+from mandor.storage.unit_of_work import SqlUnitOfWork
 
 EXAMPLE_CONFIG = """\
 version: 1
@@ -126,6 +128,76 @@ def site(tmp_path: Path) -> Site:
         registered = site.run("agent", "register", agent, "--client", agent)
         site.tokens[agent] = registered.split()[-1]
     return site
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGitHub]:
+    """A GitHub of its own, which commands in this process talk to instead of the real one."""
+    github = FakeGitHub()
+    monkeypatch.setattr("mandor.plugins.github.api.BASE_URL", github.url)
+    monkeypatch.setattr("mandor.plugins.github.resources._PAUSE_SECONDS", 0)
+    yield github
+    github.close()
+
+
+READY_DEV = """\
+{provider: github, kind: label, project: example, name: ready-dev,
+ spec: {color: "1D76DB", description: Ready for an agent}}"""
+
+
+class ResourceSite:
+    """An installation with one project, whose resources are on a GitHub of its own."""
+
+    def __init__(self, folder: Path, github: FakeGitHub) -> None:
+        self.folder = folder
+        self.github = github
+        self.config_file = folder / "mandor.yaml"
+        self.declare(READY_DEV)
+        self.run("db", "migrate")
+
+    def declare(self, *resources: str, repositories: Sequence[str] = ("app",)) -> None:
+        """Write a configuration with these resources, each in the short form of YAML."""
+        self.github.repositories = [f"owner/{name}" for name in repositories]
+        lines = ["version: 1", "projects:", "  example:", "    repositories:"]
+        lines += [
+            f"      {name}: {{provider: github, external_ref: owner/{name}, role: public, "
+            f"default_branch: main, working_directory: {name}}}"
+            for name in repositories
+        ]
+        lines += ["    agents: {claude: {role: developer}}"]
+        lines += ["plugins: {settings: {github: {credential_ref: 'env://MANDOR_GITHUB_TOKEN'}}}"]
+        lines += ["resources:", "  desired:" if resources else "  desired: []"]
+        lines += [f"    - {resource}".replace("\n", "\n      ") for resource in resources]
+        self.config_file.write_text("\n".join((*lines, "")))
+
+    def invoke(self, *arguments: str) -> Any:
+        return CliRunner().invoke(app, ["--config", str(self.config_file), *arguments])
+
+    def run(self, *arguments: str) -> str:
+        result = self.invoke(*arguments)
+        assert (result.exit_code, result.stderr) == (0, ""), result.output
+        return result.stdout
+
+    def read[T](self, use: Callable[[SqlUnitOfWork], Awaitable[T]]) -> T:
+        """Look into the database, without the changes that every command makes there first."""
+
+        async def run() -> T:
+            engine = open_engine(self.folder / "var" / "mandor.db")
+            async with SqlUnitOfWork(engine) as uow:
+                result = await use(uow)
+            await engine.dispose()
+            return result
+
+        return asyncio.run(run())
+
+
+@pytest.fixture
+def resource_site(
+    tmp_path: Path, github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> ResourceSite:
+    """Declares the label `ready-dev`, which does not exist yet."""
+    monkeypatch.setenv("MANDOR_GITHUB_TOKEN", TOKEN)
+    return ResourceSite(tmp_path, github)
 
 
 class StartServer(Protocol):

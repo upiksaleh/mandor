@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0011
+   revision after: 0012
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.
@@ -43,14 +43,14 @@ mandor project show <project>
 
 `doctor` prints `ok`, `warn`, or `fail` for each check, says how to fix what is wrong, and exits with status 1 when something failed. It never changes anything.
 
-Next, [run an agent](first-run.md).
+Next, [run an agent](first-run.md). If mandor should also look after your labels on GitHub, [describe them](manage-labels.md).
 
 ## Configuration
 
 - mandor reads the file given with `--config`, else the one named in `MANDOR_CONFIG`, else `mandor.yaml` in the current folder.
 - Relative paths in the file start at the folder of the file.
-- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects`, `plugins`, and `runner` sections can only be changed in the file, because they decide what agents and plugins may do.
+- An environment variable overrides a setting: `MANDOR_SERVER__PORT` replaces `port` under `server`. The `projects`, `plugins`, `runner`, and `resources` sections can only be changed in the file, because they decide what agents, plugins, and mandor itself may do.
 - A project or repository you remove from the file becomes inactive. Its history stays, but its agents lose their roles.
-- Never put a token or another secret in the file.
+- Never put a token or another secret in the file. Where mandor needs one, the file [names its place](manage-labels.md#give-mandor-a-bot).
 
 Worktrees and logs are kept in the folder of the database. The database and the logs are readable only by the user who created them. Run every mandor command as that user. The worktrees belong to the agents instead when they [run as a user of their own](run-on-a-server.md).

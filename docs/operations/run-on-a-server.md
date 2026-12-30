@@ -10,6 +10,7 @@ Without it, agents run as you, and only their sandbox keeps them from approving 
 
 - opening the database, so they cannot approve anything
 - using your git credentials, or changing your clones
+- acting as [your bot on GitHub](manage-labels.md), as long as only you can read its key
 - stopping or changing mandor
 
 It does not keep them from the network, from what every user of the server can read, or from the accounts they are signed in to. All agents share this user, so one can also reach the work of another, and its token for mandor if it has one. That is why the sandbox options in the agent profiles are still worth keeping.

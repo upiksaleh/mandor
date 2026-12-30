@@ -1,7 +1,7 @@
 [project]
 name = "mandor-echo"
 version = "0.1.0"
-description = "Example plugin: a workflow engine that writes the prompt to a file"
+description = "Example plugin: a workflow engine and a resource provider that write files"
 requires-python = ">=3.12"
 dependencies = ["mandor"]
 

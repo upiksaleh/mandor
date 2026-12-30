@@ -1,6 +1,6 @@
 # Write a plugin
 
-At the end of this guide mandor runs a workflow engine of your own. The finished example is in [`echo/`](echo/): it writes the prompt to a file, and nothing else.
+At the end of this guide mandor runs a workflow engine of your own. The finished example is in [`echo/`](echo/): its engine writes the prompt to a file, and its resource provider keeps notes in files.
 
 A plugin runs inside mandor, with every right mandor has. There is no sandbox, so install only plugins you trust.
 
@@ -33,6 +33,7 @@ The plugin API has version 0. Any release of mandor may change it.
    | `runners` | `Runner` | not selectable yet; mandor always uses `local` |
    | `publishers` | `Publisher` | not selectable yet; mandor always uses `push_branch` |
    | `event_sources` | `EventSource` | `provider` of a repository in `mandor.yaml`, and the address `/webhooks/<name>` |
+   | `resource_providers` | `ResourceProvider` | `provider` under `resources` in `mandor.yaml` |
 
    mandor calls the class with a `PluginContext`. Import from `mandor.sdk` only: every other module can change without notice.
 
@@ -54,14 +55,45 @@ The plugin API has version 0. Any release of mandor may change it.
 ```console
 $ mandor plugin list
 builtin (mandor 0.1.0): workflow engine builtin
-github (mandor 0.1.0): event source github
+github (mandor 0.1.0): event source github, resource provider github
 local_runner (mandor 0.1.0): runner local
 push_branch (mandor 0.1.0): publisher push_branch
 speckit (mandor 0.1.0): workflow engine speckit
-echo (mandor-echo 0.1.0): workflow engine echo
+echo (mandor-echo 0.1.0): workflow engine echo, resource provider echo
 ```
 
 mandor ships its types, so a type checker finds a method that is missing or wrong: `mypy --strict src`.
+
+## Settings and secrets
+
+What `mandor.yaml` has under `plugins.settings.<name of the plugin>` arrives as `PluginContext.settings`:
+
+```yaml
+plugins:
+  enabled: [echo]
+  settings:
+    echo:
+      folder: notes
+```
+
+mandor does not know what your settings mean, so check them when your class is created. For a mistake, raise `CONFIG_INVALID` and name the key, but never the value: somebody may have put a secret there. The environment cannot change these settings.
+
+A setting never holds a secret, only where it is: `env://NAME` or `file://<path>`. Call `PluginContext.secret(ref)` at the moment you need it, so that all other commands work without it. You get a `Secret`, which no log or error shows. Pass `reveal()` to the library that needs the value, and to nothing else. When agents run as a user of their own, `mandor doctor` checks that this user can read no file you name this way.
+
+## Provide a resource
+
+A `ResourceProvider` lets mandor keep something at a vendor the way it is declared. [`notes.py`](echo/src/mandor_echo/notes.py) is a small one. It only translates:
+
+| Method | What it does |
+| --- | --- |
+| `check` | Tells `mandor doctor` whether the vendor accepts mandor, and as whom |
+| `actor` | Names who the vendor sees, for the audit log |
+| `capabilities` | Lists the kinds of resources, whether each repository has its own, and whether mandor can change them yet |
+| `observe` | Reads one resource. A missing one is an answer, not an error |
+| `plan` | Compares a declaration with what was read, without the network. mandor also uses it to check a declaration |
+| `apply` | Sends the changes of a plan, as one change |
+
+mandor decides everything else: who owns a resource, when to ask for confirmation, in which order things happen, and what is written to the audit log. `tests/contract/test_resource_providers.py` holds what it expects of every provider. Add a case for yours to run it.
 
 ## Good to know
 

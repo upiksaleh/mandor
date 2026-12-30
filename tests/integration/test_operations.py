@@ -209,7 +209,7 @@ def test_failure_halfway_leaves_nothing(ready: Path) -> None:
 
     async def run() -> None:
         engine = open_engine(load_config(ready).database_path)
-        definitions = Container(ready).load_definitions()
+        definitions = await Container(ready).load_definitions()
 
         async def load() -> Any:
             return definitions

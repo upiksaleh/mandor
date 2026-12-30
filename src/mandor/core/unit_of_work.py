@@ -13,6 +13,7 @@ from mandor.core.operations.model import (
     SnapshotRepository,
 )
 from mandor.core.projects.model import ProjectRepository
+from mandor.core.resources.model import ResourceRepository
 
 
 class UnitOfWork(Protocol):
@@ -38,6 +39,9 @@ class UnitOfWork(Protocol):
 
     @property
     def projects(self) -> ProjectRepository: ...
+
+    @property
+    def resources(self) -> ResourceRepository: ...
 
     @property
     def runs(self) -> RunRepository: ...

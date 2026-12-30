@@ -51,6 +51,27 @@ These variables exist besides `input`:
 - `repository.name`, `repository.provider`, `repository.external_ref`, `repository.role`, `repository.default_branch`
 - `agent.name`, `agent.role`
 - `operation.id`, `operation.workflow`
+- `resources`, see below
+
+#### Resources in a prompt
+
+A prompt can use the [labels you describe](manage-labels.md) instead of writing their names by hand:
+
+```markdown
+When you are done, add the label {{ resources.github.labels.ready_dev.name }}.
+Use no other labels than these: {{ resources.available.github.labels | join(', ') }}.
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `resources.github.labels.<key>.name` | The name of the label. The key is the name in lowercase, with `_` for everything but letters and digits: `ready_dev` for `ready-dev` |
+| `resources.github.labels.<key>.external_ref` | The number GitHub gave the label |
+| `resources.available.github.labels` | A list with the names of all labels that can be used in the repository of the operation |
+
+- `mandor config validate` finds a key that you do not describe in any project.
+- An operation does not start with a label that belongs to another repository (`PROMPT_CONTEXT_INCOMPLETE`), or that mandor has never seen on GitHub (`RESOURCE_NOT_READY`). For the second, run `mandor resource apply`.
+- A label that somebody changed since can still be used.
+- Two labels of a project cannot have the same key, such as `ready-dev` and `ready_dev`.
 
 ### `agent-profiles/<agent>.yaml`
 

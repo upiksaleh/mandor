@@ -389,6 +389,23 @@ def test_doctor_looks_through_the_eyes_of_the_other_user(site: Installation) -> 
     assert "fail  approvals: agent can read " in output
 
 
+def test_doctor_finds_a_key_that_agents_can_read(site: Installation) -> None:
+    key = site.folder / "keys" / "app.pem"
+    key.parent.mkdir()
+    key.write_text("no key, so that nobody is asked about it")
+    settings = "{client_id: Iv23liExample, credential_ref: 'file://keys/app.pem'}"
+    with (site.folder / "mandor.yaml").open("a") as config:
+        config.write(f"plugins: {{settings: {{github: {settings}}}}}\n")
+    _open_to_others(key.parent)
+    key.chmod(0o644)
+    assert (
+        f"fail  credential: agent can read {key}, so agents could act as mandor; "
+        f"run `chmod 600 {key}`\n"
+    ) in site.invoke("doctor").stdout
+    key.chmod(0o600)
+    assert f"ok    credential: agent cannot read {key}\n" in site.invoke("doctor").stdout
+
+
 @pytest.mark.parametrize("name", ["absent-user", "root", "itself"])
 def test_unsuitable_user_is_refused(site: Installation, name: str) -> None:
     own = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()

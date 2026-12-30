@@ -18,6 +18,8 @@ class IdPrefix(StrEnum):
     PROJECT = "prj"
     REGISTRATION = "reg"
     REPOSITORY = "repo"
+    RESOURCE = "res"
+    RESOURCE_RUN = "run"
     WORK_ITEM = "wi"
 
 

@@ -1,7 +1,7 @@
 import asyncio
 import os
 import pwd
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from functools import partial
@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from structlog.typing import FilteringBoundLogger
 
-from mandor.config.definitions import load_definitions
+from mandor.config.definitions import load_definitions, load_resources
 from mandor.config.loader import LoadedConfig, load_config
 from mandor.config.manifest import MANIFEST_SCHEMA, parse_manifest
 from mandor.config.skeleton import write_skeleton
@@ -26,6 +26,10 @@ from mandor.core.operations.publish import OperationPublish
 from mandor.core.operations.queries import OperationQueries
 from mandor.core.operations.start import OperationStart
 from mandor.core.projects.service import ProjectService
+from mandor.core.resources.declarations import check_specs, choose
+from mandor.core.resources.model import ResourceDeclaration
+from mandor.core.resources.prompts import resource_fields
+from mandor.core.resources.service import ResourceService
 from mandor.core.unit_of_work import UnitOfWorkFactory
 from mandor.core.workflows.model import DefinitionLoader, Definitions
 from mandor.doctor import DoctorReport, diagnose, diagnose_broken
@@ -34,6 +38,7 @@ from mandor.registry import Extensions, LoadedPlugin, extensions, load_plugins
 from mandor.sdk.check import CheckStatus
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.plugin import PluginContext
+from mandor.sdk.resource_provider import ResourceCapabilities
 from mandor.storage.database import open_engine
 from mandor.storage.schema import MigrationResult, migrate, require_current_schema
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -71,6 +76,7 @@ class Application:
     operation_start: OperationStart
     operations: OperationQueries
     projects: ProjectService
+    resources: ResourceService
 
 
 class Container:
@@ -88,8 +94,15 @@ class Container:
     def load_config(self) -> LoadedConfig:
         return load_config(self.config_path)
 
-    def load_definitions(self) -> Definitions:
-        return _load_definitions(self.load_config())
+    async def load_definitions(self) -> Definitions:
+        return await _load_definitions(self.load_config())
+
+    async def load_resources(
+        self, names: Sequence[str], project: str | None
+    ) -> Sequence[ResourceDeclaration]:
+        config = self.load_config()
+        declared = await _load_resources(config, _extensions(config))
+        return choose(declared, names, project, [known.name for known in config.projects])
 
     def load_manifest(self, path: Path) -> AgentManifest:
         try:
@@ -106,8 +119,13 @@ class Container:
             found = _extensions(config)
         except MandorError as error:
             return diagnose_broken(error)
-        engines = found.workflow_engines
-        return diagnose(config, found.runners[_RUNNER], engines, _event_types(found))
+        return diagnose(
+            config,
+            found.runners[_RUNNER],
+            found.workflow_engines,
+            found.resource_providers,
+            lambda: asyncio.run(_load_definitions(config)),
+        )
 
     def load_plugins(self) -> tuple[LoadedPlugin, ...]:
         return load_plugins(self.load_config().enabled_plugins)
@@ -117,15 +135,14 @@ class Container:
 
     @asynccontextmanager
     async def application(self) -> AsyncGenerator[Application]:
-        async with self._database() as (config, unit_of_work):
-            yield self._application(config, unit_of_work, _extensions(config))
+        async with self._database() as (config, found, unit_of_work):
+            yield self._application(config, unit_of_work, found)
 
     @asynccontextmanager
     async def worker(self) -> AsyncGenerator[Worker]:
         """Hold the worker lock for as long as the worker is used."""
-        async with self._database() as (config, unit_of_work):
+        async with self._database() as (config, found, unit_of_work):
             with hold_worker_lock(config.data_path):
-                found = _extensions(config)
                 runner = found.runners[_RUNNER]
                 leases = OperationLeases(
                     unit_of_work,
@@ -143,8 +160,8 @@ class Container:
         # Imported here, because this alone takes longer than most commands.
         from mandor.server.http import HttpServer, create_app, listen
 
-        async with self._database() as (config, unit_of_work):
-            found, log = _extensions(config), open_log()
+        async with self._database() as (config, found, unit_of_work):
+            log = open_log()
             await _check_sources(config, found, log)
             application = self._application(config, unit_of_work, found)
             app = create_app(
@@ -176,6 +193,7 @@ class Container:
             operation_start=self._operation_start(config, unit_of_work),
             operations=operations,
             projects=ProjectService(*parts),
+            resources=ResourceService(unit_of_work, found.resource_providers, self.clock, self.ids),
         )
 
     def _operation_start(
@@ -188,17 +206,25 @@ class Container:
         return EventService(unit_of_work, start, _loader(config), self.clock, self.ids)
 
     @asynccontextmanager
-    async def _database(self) -> AsyncGenerator[tuple[LoadedConfig, UnitOfWorkFactory]]:
-        """Open the database and bring the stored projects in line with the config file."""
+    async def _database(
+        self,
+    ) -> AsyncGenerator[tuple[LoadedConfig, Extensions, UnitOfWorkFactory]]:
+        """Open the database and bring what is declared in it in line with the configuration."""
         config = self.load_config()
         require_current_schema(config.database_path)
+        found = _extensions(config)
+        declared = await _load_resources(config, found)
         engine = open_engine(config.database_path)
         try:
             unit_of_work = partial(SqlUnitOfWork, engine)
-            await ProjectService(unit_of_work, self.clock, self.ids).bootstrap(
-                config.projects, self.caller
-            )
-            yield config, unit_of_work
+            projects = ProjectService(unit_of_work, self.clock, self.ids)
+            providers = found.resource_providers
+            resources = ResourceService(unit_of_work, providers, self.clock, self.ids)
+            async with unit_of_work() as uow:
+                await projects.bootstrap(uow, config.projects, self.caller)
+                await resources.bootstrap(uow, declared, self.caller)
+                await uow.commit()
+            yield config, found, unit_of_work
         finally:
             await engine.dispose()
 
@@ -210,7 +236,7 @@ def _extensions(config: LoadedConfig) -> Extensions:
         environment=os.environ,
         run_as=config.run_as,
     )
-    return extensions(load_plugins(config.enabled_plugins), context)
+    return extensions(load_plugins(config.enabled_plugins), context, config.plugin_settings)
 
 
 def _event_types(found: Extensions) -> set[str]:
@@ -232,14 +258,34 @@ async def _check_sources(
 
 
 def _loader(config: LoadedConfig) -> DefinitionLoader:
-    return lambda: asyncio.to_thread(_load_definitions, config)
+    async def load() -> Definitions:
+        # A worker runs for months, and a prompt can use a resource that was declared since.
+        return await _load_definitions(await asyncio.to_thread(load_config, config.path))
+
+    return load
 
 
-def _load_definitions(config: LoadedConfig) -> Definitions:
+async def _load_definitions(config: LoadedConfig) -> Definitions:
     found = _extensions(config)
-    return load_definitions(
+    declared = await _load_resources(config, found)
+    return await asyncio.to_thread(
+        load_definitions,
         config.definitions_path,
         config.settings.defaults.workflow_engine,
         found.workflow_engines,
         _event_types(found),
+        resource_fields(declared, await _capabilities(found)),
     )
+
+
+async def _load_resources(
+    config: LoadedConfig, found: Extensions
+) -> tuple[ResourceDeclaration, ...]:
+    """Read and check every declared resource, without asking any vendor."""
+    declared = await asyncio.to_thread(load_resources, config, await _capabilities(found))
+    await check_specs(declared, found.resource_providers)
+    return declared
+
+
+async def _capabilities(found: Extensions) -> Mapping[str, ResourceCapabilities]:
+    return {name: await known.capabilities() for name, known in found.resource_providers.items()}

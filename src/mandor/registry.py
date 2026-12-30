@@ -1,7 +1,7 @@
 """Finds plugins through entry points. The ones mandor brings along take the same way."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import EntryPoint, entry_points
 
 from mandor.sdk import (
@@ -12,6 +12,7 @@ from mandor.sdk import (
     Plugin,
     PluginContext,
     Publisher,
+    ResourceProvider,
     Runner,
     WorkflowEngine,
 )
@@ -36,20 +37,31 @@ class Extensions:
     runners: Mapping[str, Runner]
     publishers: Mapping[str, Publisher]
     event_sources: Mapping[str, EventSource]
+    resource_providers: Mapping[str, ResourceProvider]
 
 
-def extensions(plugins: Iterable[LoadedPlugin], context: PluginContext) -> Extensions:
+def extensions(
+    plugins: Iterable[LoadedPlugin],
+    context: PluginContext,
+    settings: Mapping[str, Mapping[str, object]],
+) -> Extensions:
+    """Create what the plugins provide. Each plugin only gets to see its own settings."""
     plugins = tuple(plugins)
+    for name in sorted(settings.keys() - {p.name for p in plugins}):
+        raise _unusable(name, "has settings, but is not named under plugins.enabled")
+    contexts = {p.name: replace(context, settings=settings.get(p.name, {})) for p in plugins}
     return Extensions(
-        _provided(((p.name, p.plugin.workflow_engines) for p in plugins), context),
-        _provided(((p.name, p.plugin.runners) for p in plugins), context),
-        _provided(((p.name, p.plugin.publishers) for p in plugins), context),
-        _provided(((p.name, p.plugin.event_sources) for p in plugins), context),
+        _provided(((p.name, p.plugin.workflow_engines) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.runners) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.publishers) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.event_sources) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.resource_providers) for p in plugins), contexts),
     )
 
 
 def _provided[T](
-    offers: Iterable[tuple[str, Mapping[str, Callable[[PluginContext], T]]]], context: PluginContext
+    offers: Iterable[tuple[str, Mapping[str, Callable[[PluginContext], T]]]],
+    contexts: Mapping[str, PluginContext],
 ) -> dict[str, T]:
     result: dict[str, T] = {}
     for plugin, factories in offers:
@@ -57,7 +69,7 @@ def _provided[T](
             if name in result:
                 # Otherwise a plugin could quietly take the place of another one.
                 raise _unusable(plugin, f"provides {name}, which another plugin already does")
-            result[name] = factory(context)
+            result[name] = factory(contexts[plugin])
     return result
 
 

@@ -51,7 +51,8 @@ class OperationStatus:
 
 @dataclass(frozen=True, slots=True)
 class OperationHistory:
-    operation: Operation
+    operation: Operation | None
+    """Missing for a change of a resource, which has an operation ID but no agent."""
     entries: tuple[OperationEvent | AuditRecord, ...]
     """Oldest first."""
 
@@ -118,9 +119,12 @@ class OperationQueries:
 
     async def history(self, operation_id: str, caller: Caller) -> OperationHistory:
         async with self._unit_of_work() as uow:
+            records = await uow.audit.of_operation(operation_id)
+            is_operation = await uow.operations.find(operation_id) is not None
+            if records and not is_operation and caller.agent is None:
+                return OperationHistory(None, tuple(records))
             operation = await _find(uow, operation_id, caller)
             events = await uow.operations.events(operation_id)
-            records = await uow.audit.of_operation(operation_id)
         entries = sorted([*events, *records], key=lambda entry: entry.occurred_at)
         return OperationHistory(operation, tuple(entries))
 

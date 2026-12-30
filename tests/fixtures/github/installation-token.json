@@ -1,0 +1,9 @@
+{
+  "token": "ghs_example",
+  "expires_at": "2016-07-11T22:14:10Z",
+  "permissions": {
+    "issues": "write",
+    "contents": "read"
+  },
+  "repository_selection": "selected"
+}

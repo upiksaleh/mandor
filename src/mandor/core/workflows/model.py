@@ -1,9 +1,12 @@
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.workflow_engine import EngineWorkflow
+
+type Fields = Mapping[str, Fields] | Collection[str]
+"""The names a template can use at one level. Only a mapping has more levels below."""
 
 
 class InputType(StrEnum):
@@ -84,6 +87,8 @@ class Definitions:
     workflows: Mapping[str, WorkflowRule]
     prompts: Mapping[str, PromptTemplate]
     profiles: Mapping[str, AgentProfile]
+    resources: Mapping[str, Mapping[str, Fields]]
+    """What a prompt can name below `resources`, whichever project it is for."""
 
     def workflow(self, name: str) -> WorkflowRule:
         if name not in self.workflows:

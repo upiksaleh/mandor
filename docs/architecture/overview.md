@@ -39,6 +39,14 @@ Every step writes an audit record in the transaction that changes the state. `ma
 2. `AgentRequests` is the same for HTTP and MCP. It calls a service and turns what comes back into an answer.
 3. The service decides what this agent may see, by its role in the project. When an operator asks, the caller names no agent, and nothing is hidden.
 
+## The life of a resource
+
+1. Every command that opens the database first makes the stored resources match the declared ones, in the same transaction as the projects. This asks no vendor. The provider, which is a plugin, checks each `spec`.
+2. `ResourceService.plan` looks at each resource and lets the provider compare. mandor decides what may be done about a difference: create, update, or leave alone what somebody else made.
+3. `ResourceService.apply` gets the plan the operator saw. For each change it stores a run, looks once more, and only sends the change when nothing is different by then. The ID of the run is the operation ID in the audit log.
+4. The answer of the vendor becomes the new state. When mandor ends before it knows the answer, the resource stays `planned`, and the next look finds out what became of it.
+5. A prompt gets the name of a resource from the database when an operation starts, so it can only name one that mandor has seen.
+
 ## The life of an event
 
 1. The server hands a request to an event source, which is a plugin. The source checks that the request is genuine and translates it.

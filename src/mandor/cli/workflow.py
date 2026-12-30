@@ -1,3 +1,5 @@
+import asyncio
+
 import typer
 
 from mandor.cli.context import container_of
@@ -31,7 +33,7 @@ def run(
 @workflow_app.command("list")
 def list_workflows(ctx: typer.Context) -> None:
     """Show every workflow."""
-    workflows = container_of(ctx).load_definitions().workflows.values()
+    workflows = asyncio.run(container_of(ctx).load_definitions()).workflows.values()
     lines = [
         f"{rule.name}: prompt {rule.prompt}, role {rule.role}"
         + (f", on label {rule.trigger.label}" if rule.trigger else "")
@@ -43,7 +45,7 @@ def list_workflows(ctx: typer.Context) -> None:
 @workflow_app.command()
 def inspect(ctx: typer.Context, workflow: str) -> None:
     """Show one workflow and the inputs it takes."""
-    definitions = container_of(ctx).load_definitions()
+    definitions = asyncio.run(container_of(ctx).load_definitions())
     rule = definitions.workflow(workflow)
     lines = [
         rule.name,

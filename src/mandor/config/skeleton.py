@@ -23,6 +23,19 @@ plugins:
 # runner:
 #   run_as: mandor-agent
 
+# Labels on GitHub that mandor makes and keeps like this. Remove the "# " below, then see what
+# `mandor resource plan` would do. This needs a way to sign in to GitHub:
+# https://github.com/upiksaleh/mandor/blob/main/docs/operations/manage-labels.md
+# resources:
+#   desired:
+#     - provider: github
+#       kind: label
+#       project: example
+#       name: ready-dev
+#       spec:
+#         color: "1D76DB"
+#         description: Work item is ready for development
+
 # This file is the only place that creates projects and gives agents a role.
 # Never put a token or another secret in it.
 #

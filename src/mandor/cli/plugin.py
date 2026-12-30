@@ -19,5 +19,6 @@ def list_plugins(ctx: typer.Context) -> None:
             *(f"runner {name}" for name in found.plugin.runners),
             *(f"publisher {name}" for name in found.plugin.publishers),
             *(f"event source {name}" for name in found.plugin.event_sources),
+            *(f"resource provider {name}" for name in found.plugin.resource_providers),
         ]
         typer.echo(f"{found.name} ({found.source}): {', '.join(offers)}")

@@ -1,4 +1,5 @@
 import asyncio
+from typing import Annotated
 
 import typer
 
@@ -17,7 +18,12 @@ def _group() -> None:
 
 
 @audit_app.command()
-def show(ctx: typer.Context, operation: str) -> None:
+def show(
+    ctx: typer.Context,
+    operation: Annotated[
+        str, typer.Argument(help="An operation, or a change that `mandor resource apply` made.")
+    ],
+) -> None:
     """Show every state change and audit record of one operation, oldest first."""
     container = container_of(ctx)
 
@@ -35,11 +41,15 @@ def _render(entry: OperationEvent | AuditRecord) -> str:
     lines = [f"{at}  {entry.command} {entry.result}, requested by {plain(entry.requester)}"]
     details = {
         "runner": entry.runner,
+        "actor": entry.effective_actor,
         "summary": entry.input_summary,
+        "change": entry.change_plan,
         "policy": entry.policy_decision,
         "input": entry.input_reference,
         "workflow": entry.workflow_version,
         "prompt": entry.prompt_version,
+        "declared": entry.desired_digest,
+        "found": entry.observed_digest,
         "error": entry.error,
         "correlation ID": entry.correlation_id,
     }

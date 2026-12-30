@@ -6,12 +6,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, Field, ValidationError
 
-from mandor.config.models import Section, Text, problems_of
+from mandor.config.loader import LoadedConfig
+from mandor.config.models import ResourceEntry, Section, Text, problems_of
 from mandor.core.digest import digest
+from mandor.core.projects.model import ProjectDeclaration
+from mandor.core.resources.declarations import invalid_resources
+from mandor.core.resources.model import ResourceDeclaration, prompt_key, title
 from mandor.core.workflows.model import (
     AgentProfile,
     ApprovalMode,
     Definitions,
+    Fields,
     InputField,
     InputType,
     PromptTemplate,
@@ -20,6 +25,7 @@ from mandor.core.workflows.model import (
 )
 from mandor.core.workflows.prompts import CONTEXT_FIELDS, WORK_ITEM_FIELDS, template_problems
 from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.resource_provider import ResourceCapabilities
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.sdk.yaml_mapping import parse_mapping
 
@@ -74,6 +80,11 @@ class ProfileEntry(Section):
     instructions: str = ""
 
 
+class ResourceFile(Section):
+    version: Literal[1]
+    desired: tuple[ResourceEntry, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class _File:
     name: str
@@ -87,13 +98,14 @@ def load_definitions(
     default_engine: str,
     engines: Mapping[str, WorkflowEngine],
     event_types: Collection[str],
+    resources: Mapping[str, Mapping[str, Fields]],
 ) -> Definitions:
     """Read and check every file, so a mistake shows before an agent runs.
 
-    `event_types` are those a trigger may name.
+    `event_types` are those a trigger may name, and `resources` those a prompt may use.
     """
     prompts = {
-        file.name: _prompt(file)
+        file.name: _prompt(file, resources)
         for file in _files(folder / "prompts", ".md", ErrorCode.PROMPT_TEMPLATE_INVALID)
     }
     workflows = {
@@ -104,7 +116,84 @@ def load_definitions(
         file.name: _profile(file)
         for file in _files(folder / "agent-profiles", ".yaml", ErrorCode.CONFIG_INVALID)
     }
-    return Definitions(workflows, prompts, profiles)
+    return Definitions(workflows, prompts, profiles, resources)
+
+
+def load_resources(
+    config: LoadedConfig, capabilities: Mapping[str, ResourceCapabilities]
+) -> tuple[ResourceDeclaration, ...]:
+    """Collect every declared resource, and check what it refers to.
+
+    Whether its `spec` is right is up to the provider.
+    """
+    entries = [(str(config.path), entry) for entry in config.resources]
+    folder = config.definitions_path / "resources"
+    for file in _files(folder, ".yaml", ErrorCode.RESOURCE_SPEC_INVALID):
+        content = _validated(ResourceFile, parse_mapping(file.text, file.invalid), file)
+        entries += [(str(folder / f"{file.name}.yaml"), entry) for entry in content.desired]
+    projects = {project.name: project for project in config.projects}
+    declared: dict[tuple[str | None, ...], ResourceDeclaration] = {}
+    names: dict[tuple[str, ...], str] = {}
+    problems: list[str] = []
+    for source, entry in entries:
+        who = title(entry.project, entry.repository, entry.provider, entry.kind, entry.name)
+        try:
+            repository = _place(entry, projects, capabilities)
+        except ValueError as error:
+            problems.append(f"{source}: {who}: {error}")
+            continue
+        resource = ResourceDeclaration(
+            provider=entry.provider,
+            kind=entry.kind,
+            project=entry.project,
+            repository=repository,
+            name=entry.name,
+            spec=entry.spec,
+            ownership=entry.ownership,
+            source=source,
+        )
+        group = (entry.project, entry.provider, entry.kind)
+        first = declared.setdefault((*group, repository, entry.name), resource)
+        if first is not resource:
+            problems.append(f"{source}: {resource}: is already declared in {first.source}")
+        key = prompt_key(entry.name)
+        other = names.setdefault((*group, key), entry.name)
+        if other != entry.name:
+            problems.append(
+                f"{source}: {resource}: prompts cannot tell it from {other}, because both are "
+                f"called {key} there"
+            )
+    if problems:
+        raise invalid_resources(problems)
+    return tuple(declared.values())
+
+
+def _place(
+    entry: ResourceEntry,
+    projects: Mapping[str, ProjectDeclaration],
+    capabilities: Mapping[str, ResourceCapabilities],
+) -> str | None:
+    """Return the repository a resource belongs to, if its kind is in one. Nothing is guessed."""
+    if entry.provider not in capabilities:
+        known = ", ".join(sorted(capabilities)) or "none"
+        raise ValueError(f"provider {entry.provider} is not supported; known providers: {known}")
+    kinds = capabilities[entry.provider].kinds
+    if entry.kind not in kinds:
+        known = ", ".join(sorted(kinds)) or "none"
+        raise ValueError(f"kind {entry.kind} is not supported; known kinds: {known}")
+    if entry.project not in projects:
+        raise ValueError(f"there is no project {entry.project}")
+    if not kinds[entry.kind].in_repository:
+        if entry.repository is not None:
+            raise ValueError(f"a {entry.kind} is not in a repository, so remove `repository`")
+        return None
+    names = [r.name for r in projects[entry.project].repositories if r.provider == entry.provider]
+    if entry.repository in names or (entry.repository is None and len(names) == 1):
+        return entry.repository or names[0]
+    problem = f"there is no {entry.provider} repository {entry.repository}"
+    if entry.repository is None:
+        problem = "name the repository"
+    raise ValueError(f"{problem}; the project has {', '.join(names) or 'none'}")
 
 
 def _files(folder: Path, suffix: str, code: ErrorCode) -> Iterator[_File]:
@@ -135,7 +224,7 @@ def _read(path: Path, name: str, invalid: Callable[[str], MandorError]) -> _File
     return _File(name, text, digest(content), invalid)
 
 
-def _prompt(file: _File) -> PromptTemplate:
+def _prompt(file: _File, resources: Mapping[str, Mapping[str, Fields]]) -> PromptTemplate:
     match = _FRONT_MATTER.fullmatch(file.text)
     if not match:
         raise file.invalid("must start with a block of settings between two `---` lines")
@@ -143,7 +232,7 @@ def _prompt(file: _File) -> PromptTemplate:
     # The added line breaks make reported line numbers those of the file.
     entry = _validated(PromptEntry, parse_mapping(f"\n{settings}", file.invalid), file)
     lines_before = file.text[: match.start(2)].count("\n")
-    known = {**CONTEXT_FIELDS, "input": entry.input.keys()}
+    known = {**CONTEXT_FIELDS, "input": entry.input.keys(), "resources": resources}
     problems = template_problems("\n" * lines_before + body, known)
     if problems:
         raise _invalid_entry(file, problems)

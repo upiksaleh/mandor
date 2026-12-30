@@ -222,6 +222,42 @@ class IdempotencyKeyRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
+class ManagedResourceRow(Base):
+    __tablename__ = "managed_resources"
+    __table_args__ = (
+        UniqueConstraint("project_id", "provider", "kind", "repository_id", "logical_name"),
+    )
+
+    resource_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.project_id"))
+    repository_id: Mapped[str | None] = mapped_column(
+        ForeignKey("repository_bindings.repository_id")
+    )
+    provider: Mapped[str]
+    kind: Mapped[str]
+    logical_name: Mapped[str]
+    desired_spec: Mapped[dict[str, Any]] = mapped_column(JSON)
+    ownership: Mapped[str]
+    managed_by: Mapped[str]
+    lifecycle_state: Mapped[str]
+    external_ref: Mapped[str | None]
+    observed_spec: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    observed_digest: Mapped[str | None]
+    last_sync_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_error: Mapped[str | None]
+    adopted: Mapped[bool]
+
+
+class ResourceSyncRunRow(Base):
+    __tablename__ = "resource_sync_runs"
+
+    run_id: Mapped[str] = mapped_column(primary_key=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("managed_resources.resource_id"))
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    error: Mapped[str | None]
+
+
 class ProjectRow(Base):
     __tablename__ = "projects"
 

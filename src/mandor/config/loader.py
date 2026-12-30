@@ -8,7 +8,13 @@ from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSett
 from pydantic_settings.exceptions import SettingsError
 from sqlalchemy import make_url
 
-from mandor.config.models import Declarations, ProjectEntry, Settings, problems_of
+from mandor.config.models import (
+    Declarations,
+    ProjectEntry,
+    ResourceEntry,
+    Settings,
+    problems_of,
+)
 from mandor.core.projects.model import Membership, ProjectDeclaration
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.repository import RepositorySpec
@@ -22,9 +28,13 @@ class LoadedConfig:
     database_path: Path
     enabled_plugins: tuple[str, ...]
     """Those that run in addition to the built-in ones."""
+    plugin_settings: Mapping[str, Mapping[str, object]]
+    """By plugin. Only the plugin knows what they mean, and checks them."""
     run_as: str | None
     """The system user agents run as, if not the one running mandor."""
     projects: tuple[ProjectDeclaration, ...]
+    resources: tuple[ResourceEntry, ...]
+    """Those in this file. `load_resources` adds the ones in `.mandor/` and checks them all."""
 
     @property
     def data_path(self) -> Path:
@@ -70,10 +80,12 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
         settings=settings,
         database_path=path.parent / str(make_url(settings.storage.url).database),
         enabled_plugins=declarations.plugins.enabled,
+        plugin_settings=declarations.plugins.settings,
         run_as=declarations.runner.run_as,
         projects=tuple(
             _project(name, entry, path.parent) for name, entry in declarations.projects.items()
         ),
+        resources=declarations.resources.desired,
     )
 
 

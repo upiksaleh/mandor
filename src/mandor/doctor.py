@@ -1,18 +1,21 @@
 """Checks of the installation. None of them may write anything."""
 
+import asyncio
 import os
 import socket
 import subprocess
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
-from mandor.config.definitions import load_definitions
 from mandor.config.loader import LoadedConfig
 from mandor.core.workflows.model import Definitions
 from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.errors import MandorError
+from mandor.sdk.resource_provider import ResourceProvider
 from mandor.sdk.runner import Runner
+from mandor.sdk.secret import secret_path
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.storage.database import FILE_MODE
 from mandor.storage.schema import MIGRATE_HINT, read_agent_names, require_current_schema
@@ -48,18 +51,20 @@ def diagnose(
     config: LoadedConfig,
     runner: Runner,
     engines: Mapping[str, WorkflowEngine],
-    event_types: Collection[str],
+    providers: Mapping[str, ResourceProvider],
+    load: Callable[[], Definitions],
 ) -> DoctorReport:
     git = _check_git()
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            *_check_definitions(config, runner, engines, event_types),
+            *_check_definitions(config, runner, engines, load),
             *_check_database(config),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
             _check_worker(config.data_path),
             *_check_runner(config, runner),
+            *_check_providers(providers),
         )
     )
 
@@ -68,17 +73,14 @@ def _check_definitions(
     config: LoadedConfig,
     runner: Runner,
     engines: Mapping[str, WorkflowEngine],
-    event_types: Collection[str],
+    load: Callable[[], Definitions],
 ) -> Iterator[CheckResult]:
-    folder = config.definitions_path
     try:
-        definitions = load_definitions(
-            folder, config.settings.defaults.workflow_engine, engines, event_types
-        )
+        definitions = load()
     except MandorError as error:
         yield CheckResult("definitions", CheckStatus.FAIL, error.message)
         return
-    yield CheckResult("definitions", CheckStatus.OK, str(folder))
+    yield CheckResult("definitions", CheckStatus.OK, str(config.definitions_path))
     yield from _check_commands(definitions, runner)
     yield from _check_triggers(config, definitions)
     for name in sorted({rule.engine for rule in definitions.workflows.values()}):
@@ -174,6 +176,37 @@ def _check_runner(config: LoadedConfig, runner: Runner) -> Iterator[CheckResult]
             yield CheckResult(
                 "approvals", CheckStatus.OK, f"{config.run_as} cannot open the database"
             )
+        for file in _secret_files(config.plugin_settings, config.path.parent):
+            if runner.probe(("test", "-r", str(file)))[0] == 0:
+                yield CheckResult(
+                    "credential",
+                    CheckStatus.FAIL,
+                    f"{config.run_as} can read {file}, so agents could act as mandor; "
+                    f"run `chmod 600 {file}`",
+                )
+            else:
+                yield CheckResult(
+                    "credential", CheckStatus.OK, f"{config.run_as} cannot read {file}"
+                )
+
+
+def _secret_files(settings: Any, folder: Path) -> Iterator[Path]:
+    """Find every file that settings of plugins name as a secret, whatever the key is."""
+    nested: list[Any] = []
+    if isinstance(settings, dict):
+        nested += cast(dict[str, Any], settings).values()
+    elif isinstance(settings, list):
+        nested += cast(list[Any], settings)
+    elif isinstance(settings, str) and (path := secret_path(settings, folder)):
+        yield path
+    for value in nested:
+        yield from _secret_files(value, folder)
+
+
+def _check_providers(providers: Mapping[str, ResourceProvider]) -> Iterator[CheckResult]:
+    for provider in providers.values():
+        if result := asyncio.run(provider.check()):
+            yield result
 
 
 def _check_database(config: LoadedConfig) -> Iterator[CheckResult]:
