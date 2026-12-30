@@ -33,6 +33,8 @@ Your clones stay yours. mandor gives the agents a repository of their own in `/h
    sudo -iu mandor-agent
    ```
 
+   The sandbox of Claude Code also needs the packages `bubblewrap` and `socat`, and Ubuntu 26.04 blocks it even then. [Check the sandbox](first-run.md#steps) as this user, because an operation whose agent cannot run any command still ends as `succeeded`.
+
 3. Name the user in `/srv/mandor/mandor.yaml`. Only this file can set it, not the environment:
 
    ```yaml

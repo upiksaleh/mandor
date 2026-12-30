@@ -20,7 +20,7 @@
 - `mandor workflow run` and `mandor operation start` queue an operation with a snapshot of its prompt. `mandor operation list`, `mandor operation status`, and `mandor audit show` follow it.
 - `mandor worker run` runs queued operations one at a time, each in a git worktree of its own. `mandor operation status` shows the worktree, the uncommitted files, and the last output of the agent.
 - `mandor operation cancel` stops an operation, and `mandor operation resume` continues a failed one in the same worktree.
-- Workflows with several steps and agents run on Spec Kit 1.4.5 or newer. `mandor init` writes the example `feature`, in which a second agent reviews the work and the first corrects it. A failed step can be resumed without repeating the finished ones.
+- Workflows with several steps and agents run on Spec Kit 1.4.5 or newer. `mandor init` writes the example `feature`, in which a second agent reviews the work and the first corrects it. A failed step can be resumed without repeating the finished ones, and `mandor operation status` shows what the review found.
 - An operation can wait for your approval, before it starts or at a gate between two steps. `mandor approval list`, `approve`, and `reject` decide.
 - A label on a GitHub issue can start a workflow that has a `trigger`. `mandor server run` receives the webhooks, and `mandor event list` shows what came of each label, including why nothing did.
 - Agents can run as a system user of their own, set with `run_as` under `runner`. Then they can neither open the database nor use your git credentials. A guide describes how to run all of mandor on a server with systemd.

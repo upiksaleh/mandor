@@ -69,6 +69,15 @@ def steps_of(content: Mapping[Any, Any]) -> list[WorkflowStep]:
     ]
 
 
+def captured_steps(content: Mapping[Any, Any]) -> list[str]:
+    """Name the steps whose output Spec Kit keeps in the run instead of printing it."""
+    return [
+        str(step.get("id"))
+        for step, _, _ in _walk(content.get("steps"))
+        if step.get("capture") is True
+    ]
+
+
 def problems_of(content: Mapping[Any, Any]) -> list[str]:
     """Find what would let a run escape the control of mandor."""
     inputs = _mapping(content.get("inputs"))

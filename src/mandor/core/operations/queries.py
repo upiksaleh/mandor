@@ -12,7 +12,7 @@ from mandor.core.operations.model import (
 )
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.runner import Runner, RunReport
-from mandor.sdk.workflow_engine import WorkflowEngine
+from mandor.sdk.workflow_engine import StepOutput, WorkflowEngine
 
 LIST_LIMIT = 20
 
@@ -27,6 +27,7 @@ class OperationStatus:
     step: str | None = None
     """The step a workflow with several is at."""
     work_item: WorkItem | None = None
+    step_outputs: tuple[StepOutput, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,12 +68,15 @@ class OperationQueries:
             return OperationStatus(operation, None, approval, work_item=work_item)
         repository = project.repository(operation.repository)
         report = await self._runner.report(operation_id, repository, run.base_commit)
-        step = None
+        step, outputs = None, ()
         if snapshot and run.engine_run_id:
             engine = self._engines[snapshot.engine]
             worktree = self._runner.worktree(operation_id, repository)
             step = await engine.current_step(worktree, run.engine_run_id)
-        return OperationStatus(operation, report, approval, step, work_item)
+            outputs = await engine.step_outputs(
+                worktree, run.engine_run_id, snapshot.engine_definition
+            )
+        return OperationStatus(operation, report, approval, step, work_item, outputs)
 
     async def history(self, operation_id: str) -> OperationHistory:
         async with self._unit_of_work() as uow:

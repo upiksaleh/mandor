@@ -31,7 +31,21 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
 
    Without a sandbox, `claude -p` refuses shell commands that need a permission, so the agent cannot run tests. `codex exec` without `--sandbox` can only read.
 
-   On Linux, the sandbox of Claude Code needs `bubblewrap` and `socat`. On Debian or Ubuntu, run `sudo apt-get install bubblewrap socat`. When either is missing, the operation fails and its last output says so. When the system blocks the sandbox in another way, the operation can still end as `succeeded` while the agent reports that no command would run; see [Troubleshoot sandboxing](https://code.claude.com/docs/en/sandbox-troubleshooting).
+   On Linux, the sandbox of Claude Code needs `bubblewrap` and `socat`. On Debian or Ubuntu, run `sudo apt-get install bubblewrap socat`. When either is missing, the operation fails and its last output says so.
+
+   Ubuntu 26.04 also blocks this sandbox with an AppArmor profile of its own, `bwrap-userns-restrict`. The agent can then edit files but run no command, so no tests either, and the operation still ends as `succeeded`. `mandor operation status` shows it when the agent quotes the error:
+
+   ```text
+   apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied
+   ```
+
+   Check it before you start. This prints nothing when the sandbox can work, and `Operation not permitted` when it is blocked:
+
+   ```sh
+   bwrap --ro-bind / / --unshare-user --unshare-pid --proc /proc unshare -Ur true
+   ```
+
+   [Troubleshoot sandboxing](https://code.claude.com/docs/en/sandbox-troubleshooting) describes what you can do about it. The sandbox of Codex is not affected.
 
 2. Register the agent under the name it has in `mandor.yaml`:
 
@@ -90,7 +104,7 @@ To push the work to `origin` as the branch `mandor/<operation>`, run `mandor ope
 ## Stop or continue
 
 - `mandor operation cancel <operation>` ends an operation for good. A running agent is told to stop within 15 seconds and killed 10 seconds later.
-- `mandor operation resume <operation>` queues a failed operation again, with the same prompt and in the same worktree. The agent finds what it left there.
+- `mandor operation resume <operation>` queues a failed operation again, with the same prompt and in the same worktree. The agent finds what it left there. The `command` and `env` of its profile are still those from the start of the operation, so after a change to the profile, start a new operation.
 - Ctrl-C stops the worker together with its agent. The operation fails and can be resumed. The same happens to an operation whose worker was killed, as soon as the next worker starts.
 
 ## Prepare the worktree

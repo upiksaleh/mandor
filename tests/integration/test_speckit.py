@@ -54,7 +54,20 @@ inputs:
 steps:
   - {id: plan, type: prompt, integration: claude, timeout: 60, prompt: plan}
   - {id: check, type: gate, message: "Go on?", verdict_input: verdict}
-  - {id: code, type: prompt, integration: claude, timeout: 60, prompt: code}
+  - {id: code, type: prompt, integration: claude, timeout: 60, capture: true, prompt: code}
+"""
+
+REPEATED = """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: each
+    type: fan-out
+    items: [a, b]
+    step:
+      {id: look, type: prompt, integration: codex, timeout: 60, capture: true, prompt: "{{ item }}"}
 """
 
 # Notes how it was called, then does what the test wrote for it.
@@ -314,6 +327,73 @@ def test_run_that_was_killed_is_replaced_in_the_same_worktree(ready: Path) -> No
     assert runs == [f"{operation}-3"]
 
 
+def test_answer_of_a_review_is_shown_although_the_operation_succeeded(ready: Path) -> None:
+    _agent(ready, "claude", "print('changed main.py')")
+    _agent(ready, "codex", "print('I could not \\x1b[31mread\\x07 the changes.\\nNo findings.')")
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: succeeded\n" in status
+    shown = "output of step review:\n  I could not [31mread the changes.\n  No findings.\n\n"
+    assert f"\n{shown}last output:\n" in status
+    assert status.count("output of step") == 1
+    assert status.count("changed main.py") == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "limit", "end"),
+    [
+        ("''", "", "  (none)"),
+        ("'\\n'.join(map(str, range(40)))", "", "  39"),
+        ("'\\n'.join(map(str, range(41)))", "", "  39\n  (cut here, there is more)"),
+        ("'x' * 70_000", "", "xx\n  (cut here, there is more)"),
+        ("'x' * 20", "\n    capture_max_bytes: 10", "  xxxxxxxxxx\n  (cut here, there is more)"),
+    ],
+)
+def test_long_answers_are_marked_where_they_are_cut(
+    ready: Path, answer: str, limit: str, end: str
+) -> None:
+    file = _workflow(ready)
+    file.write_text(file.read_text().replace("capture: true", f"capture: true{limit}"))
+    _agent(ready, "codex", f"print({answer}, end='')")
+    operation = _start(ready)
+    _work(ready)
+    shown = _status(ready, operation).split("output of step review:\n")[1]
+    assert shown.split("\n\nlast output:")[0].endswith(end)
+
+
+def test_answers_of_repeated_steps_are_shown(ready: Path) -> None:
+    _workflow(ready).write_text(REPEATED)
+    _agent(ready, "codex", "print('looked at', sys.argv[2])")
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "output of step each:look:0:\n  looked at a\n" in status
+    assert "output of step each:look:1:\n  looked at b\n" in status
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "{",
+        "[]",
+        '{"status": "completed"}',
+        '{"status": "completed", "step_results": ["review"]}',
+        '{"status": "completed", "step_results": {"review": "fine"}}',
+        '{"status": "completed", "step_results": {"review": {"output": ["fine"]}}}',
+        '{"status": "completed", "step_results": {"review": {"output": {"stdout": 1}}}}',
+    ],
+)
+def test_state_an_agent_has_changed_does_no_harm(ready: Path, state: str) -> None:
+    _agent(ready, "codex", "print('fine')")
+    operation = _start(ready)
+    _work(ready)
+    assert "output of step review:\n  fine\n" in _status(ready, operation)
+    folder = _worktree(ready, operation) / ".specify/workflows/runs" / operation
+    (folder / "state.json").write_text(state)
+    assert "output of step" not in _status(ready, operation)
+
+
 def test_cancel_stops_a_run_of_a_background_worker(
     ready: Path, background_worker: Callable[[], subprocess.Popen[bytes]]
 ) -> None:
@@ -338,6 +418,7 @@ def test_gate_waits_for_approval(ready: Path) -> None:
     status = _status(ready, operation)
     assert "  state: awaiting_approval\n" in status
     assert "  step: check\n" in status
+    assert "output of step" not in status
     [line] = _run(ready, "approval", "list").splitlines()
     assert "of step check" in line
     shown = _run(ready, "approval", "approve", line.split()[0], "--yes")

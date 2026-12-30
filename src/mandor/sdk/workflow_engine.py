@@ -41,6 +41,17 @@ class Gate:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class StepOutput:
+    """What one step of a run wrote for others to read, such as the findings of a review."""
+
+    step: str
+    text: str
+    """Exactly as the agent wrote it, so not safe for a terminal."""
+    is_cut: bool
+    """Whether the engine itself kept only a part."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class EngineJob:
     """The work of one operation. All of it was fixed when the operation was started."""
 
@@ -96,4 +107,14 @@ class WorkflowEngine(Protocol):
 
     async def current_step(self, worktree: Worktree, run_id: str) -> str | None:
         """Name the step a run is at, without running anything. The name may come from an agent."""
+        ...
+
+    async def step_outputs(
+        self, worktree: Worktree, run_id: str, definition: str | None
+    ) -> tuple[StepOutput, ...]:
+        """Return the output a run kept of its steps, without running anything.
+
+        This is for output that the log of the operation lacks. `definition` is that of the
+        `EngineJob`. An agent may have changed the rest, so leave out what cannot be read.
+        """
         ...

@@ -21,6 +21,7 @@ from mandor.sdk.workflow_engine import (
     EngineJob,
     EngineWorkflow,
     Gate,
+    StepOutput,
     WorkflowEngine,
     WorkflowStep,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "RunReport",
     "RunRequest",
     "Runner",
+    "StepOutput",
     "WorkItemContent",
     "WorkflowEngine",
     "WorkflowStep",

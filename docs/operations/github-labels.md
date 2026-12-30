@@ -75,10 +75,13 @@ The agent works with the text the issue had when the label was added. To let it 
 
 | What you see | What to do |
 | --- | --- |
-| The event is not listed | Look at "Recent deliveries" of the webhook on GitHub. The answer 401 means that the secrets differ |
+| The event is not listed | Check that `gh webhook forward` still runs, if you use it. Otherwise look at "Recent deliveries" of the webhook on GitHub. The answer 401 means that the secrets differ |
 | `waiting` | Start the worker. If it runs, `mandor config validate` shows which workflow file it cannot read |
 | `no project` | No project in `mandor.yaml` names this repository as `external_ref` |
 | `no workflow` | No trigger names this label |
 | An error code | Fix what it says, then remove the label and add it again. mandor handles every delivery once, so sending the webhook again changes nothing |
 
-GitHub does not repeat a webhook that found no server. After an outage, send it again with "Redeliver" under "Recent deliveries", within 3 days. An event mandor already has is not stored twice.
+GitHub does not repeat a webhook that found no server. What to do after an outage depends on how the webhooks reach you:
+
+- **A webhook in the settings of the repository:** send it again with "Redeliver" under "Recent deliveries", within 3 days. An event mandor already has is not stored twice.
+- **`gh webhook forward`:** the command ends when the server does not answer, and its webhook disappears from GitHub, so there is nothing to redeliver. Start the server, run the command again, then remove the label and add it again.

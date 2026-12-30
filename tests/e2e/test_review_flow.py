@@ -125,6 +125,7 @@ def test_reviewed_and_corrected_work_becomes_a_branch(folder: Path) -> None:
     status = _status_when(folder, operation, "succeeded")
     assert "  uncommitted files: 1\n    ?? result\n" in status
     assert f"mandor operation publish {operation}" in status
+    assert "output of step review:\n  result:1 is wrong\n" in status
     _mandor(folder, "operation", "publish", operation, "--message", "feat: add the result")
     branch = f"mandor/{operation}"
     assert _git(folder / "origin", "show", f"{branch}:result") == "fixed"

@@ -15,6 +15,7 @@ from mandor.plugins.speckit.definition import (
     APPROVE,
     MISSING,
     PROMPT_INPUT,
+    captured_steps,
     check_version,
     failed,
     load_workflow,
@@ -32,6 +33,7 @@ from mandor.sdk import (
     PluginContext,
     Probe,
     RunRequest,
+    StepOutput,
     Worktree,
 )
 
@@ -122,6 +124,24 @@ class SpecKitWorkflowEngine:
             return None
         step = state.get("current_step_id")
         return step if isinstance(step, str) else None
+
+    async def step_outputs(
+        self, worktree: Worktree, run_id: str, definition: str | None
+    ) -> tuple[StepOutput, ...]:
+        captured = captured_steps(yaml.safe_load(definition)) if definition else []
+        state = await _read_state(worktree, run_id, Event()) if captured else None
+        results = _mapping((state or {}).get("step_results"))
+        found: list[StepOutput] = []
+        for step in captured:
+            # In a loop, the newest result has the plain name. A fan-out only has `<id>:<step>:<n>`.
+            repeated = [name for name in results if name.split(":")[-2:-1] == [step]]
+            for name in [step] if step in results else repeated:
+                output = _mapping(_mapping(results[name]).get("output"))
+                text = output.get("stdout")
+                if isinstance(text, str):
+                    is_cut = output.get("stdout_truncated") is True
+                    found.append(StepOutput(step=name, text=text, is_cut=is_cut))
+        return tuple(found)
 
     async def _require_version(self, job: EngineJob, halt: Event) -> None:
         request = RunRequest(
@@ -278,6 +298,10 @@ async def _read_state(worktree: Worktree, run_id: str, halt: Event) -> dict[str,
         return None
     known = cast(dict[str, Any], state)
     return known if isinstance(known.get("status"), str) else None
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
 
 async def _restore_run(job: EngineJob, state: dict[str, Any], halt: Event) -> None:

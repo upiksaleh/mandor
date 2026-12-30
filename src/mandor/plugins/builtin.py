@@ -47,5 +47,10 @@ class BuiltinWorkflowEngine:
     async def current_step(self, worktree: Worktree, run_id: str) -> None:
         return None
 
+    async def step_outputs(
+        self, worktree: Worktree, run_id: str, definition: str | None
+    ) -> tuple[()]:
+        return ()
+
 
 plugin = Plugin(api_version=API_VERSION, workflow_engines={"builtin": BuiltinWorkflowEngine})

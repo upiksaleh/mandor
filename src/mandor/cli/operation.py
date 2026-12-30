@@ -18,10 +18,13 @@ from mandor.core.operations.model import Operation, OperationState
 from mandor.core.operations.queries import OperationStatus
 from mandor.sdk.publisher import Published
 from mandor.sdk.runner import RunReport
+from mandor.sdk.workflow_engine import StepOutput
 
 operation_app = typer.Typer(help="Start and follow operations.", no_args_is_help=True)
 
 _SHOWN_FILES = 20
+_SHOWN_LINES = 40
+_SHOWN_CHARACTERS = 64 * 1024
 _NEXT = {
     OperationState.QUEUED: "it starts when `mandor worker run` gets to it",
     OperationState.SUCCEEDED: "the agent finished without an error; check its work, "
@@ -67,7 +70,7 @@ def list_operations(
 
 @operation_app.command()
 def status(ctx: typer.Context, operation: str) -> None:
-    """Show one operation, where its work is, and the last output of the agent."""
+    """Show one operation, where its work is, and what its agents answered."""
 
     async def run() -> OperationStatus:
         async with container_of(ctx).application() as application:
@@ -100,6 +103,8 @@ def status(ctx: typer.Context, operation: str) -> None:
         lines.append(f"  next: review and decide with `{decide}`, or use `reject`")
     if found.state in _NEXT:
         lines.append(f"  next: {_NEXT[found.state].format(id=found.operation_id)}")
+    for output in status.step_outputs:
+        lines += _render_output(output)
     if status.report and status.report.output:
         lines += ["", "last output:", *(f"  {plain(line)}" for line in status.report.output)]
     typer.echo("\n".join(lines))
@@ -152,6 +157,15 @@ def publish(
     typer.echo(
         f"{how} {published.branch} (commits: {published.commits}, newest: {published.commit[:12]})"
     )
+
+
+def _render_output(output: StepOutput) -> list[str]:
+    # The start is kept, not the end: a review names its findings first.
+    lines = output.text[:_SHOWN_CHARACTERS].splitlines()
+    shown = [f"  {plain(line)}" for line in lines[:_SHOWN_LINES]]
+    if output.is_cut or len(output.text) > _SHOWN_CHARACTERS or len(lines) > _SHOWN_LINES:
+        shown.append("  (cut here, there is more)")
+    return ["", f"output of step {plain(output.step)}:", *(shown or ["  (none)"])]
 
 
 def _render_report(report: RunReport) -> list[str]:

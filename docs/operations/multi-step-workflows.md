@@ -38,12 +38,23 @@ uv tool install specify-cli
      step: review
    ```
 
-All steps work in the same worktree. The findings of the review are kept in the state of the run:
+All steps work in the same worktree. When the review is done, `mandor operation status` also shows what it found:
 
-```sh
-jq -r '.step_results.review.output.stdout' \
-  var/worktrees/<operation>/.specify/workflows/runs/<operation>/state.json
+```console
+$ mandor operation status op_24xg6zhfguur
+op_24xg6zhfguur
+  state: succeeded
+  ...
+
+output of step review:
+  - [median.py:4] Even-length inputs return the upper middle value instead of averaging the two middle values. `median([1, 2, 3, 4])` returns `3`, but should return `2.5`.
+  - [median.py:4] Empty input raises `IndexError`, contradicting the documented `ValueError`.
+  ...
 ```
+
+**Read it before you publish.** `succeeded` only means that every step ended without an error. A reviewer that could not read the changes ends that way too, and only its answer tells you.
+
+After 40 lines the answer is cut. All of it is in `.specify/workflows/runs/` in the worktree, in the file `state.json` of the run.
 
 ## Publish the result
 
@@ -115,6 +126,7 @@ approval: none
 - The profile of the agent with the role gives the `instructions`, `env`, and `timeout_minutes`, which covers the whole run. Its `command` is not used: each step names its own agent with `integration`.
 - Add options to the command of an agent with `SPECKIT_INTEGRATION_<AGENT>_EXTRA_ARGS` under `env`. Codex needs none for a review, because it can only read by default.
 - Give every `prompt` step a `timeout` in seconds, or Spec Kit stops it after 300.
+- Set `capture: true` on a `prompt` step whose answer a later step or you should read. `mandor operation status` shows it, and the log leaves it out. Of a step in a loop, only the newest answer is shown.
 - A `shell` step runs outside any sandbox, as the same user as the agents. Do not let it run files an agent may have changed, unless a gate comes first.
 - Steps of type `workflow`, which call another workflow, are not supported yet.
 

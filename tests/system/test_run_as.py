@@ -56,7 +56,7 @@ inputs:
 steps:
   - {id: plan, type: prompt, integration: claude, timeout: 60, prompt: "{{ inputs.mandor_prompt }}"}
   - {id: check, type: gate, message: "Go on?", verdict_input: verdict}
-  - {id: code, type: prompt, integration: codex, timeout: 60, prompt: code}
+  - {id: code, type: prompt, integration: codex, timeout: 60, capture: true, prompt: code}
 """
 
 
@@ -478,9 +478,10 @@ def test_steps_and_gates_work_for_the_other_user(site: Installation) -> None:
     assert "  ?? script-ran\n" in shown
     assert site.work(operation) == "failed"
     assert "  step: code\n" in site.status(operation)
-    _tools("exit 1", "true")
+    _tools("exit 1", "echo no findings")
     site.run("operation", "resume", operation)
     assert site.work(operation) == "succeeded"
+    assert "output of step code:\n  no findings\n" in site.status(operation)
     assert _as_agent("cat calls").splitlines() == [
         f"claude {AGENT}",
         f"codex {AGENT}",
