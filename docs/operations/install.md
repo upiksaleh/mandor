@@ -1,6 +1,6 @@
 # Install mandor
 
-At the end of this guide mandor knows your project and `mandor doctor` reports no problem.
+At the end of this guide mandor knows your project and `mandor doctor` reports no problem. If you are new to mandor, take the [quick start](quick-start.md) instead: it goes on until an agent has done its first task.
 
 You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository your agents will work on. Workflows with several steps also need [Spec Kit](multi-step-workflows.md).
 

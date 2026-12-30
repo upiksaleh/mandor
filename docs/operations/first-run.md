@@ -1,12 +1,12 @@
 # Run an agent
 
-At the end of this guide an agent has worked on a task in a folder of its own, and you know where to find the result.
+At the end of this guide an agent has worked on a task in a folder of its own, and you know what it may do, how to stop or continue it, and how its work gets into your repository. The [quick start](quick-start.md) is the short version.
 
 You need an [installed mandor](install.md), a project in `mandor.yaml`, and the command of your agent, such as `claude` or `codex`, installed and signed in.
 
 ## Before you start
 
-- **The agent runs as you.** It has the rights of the user who runs the worker. Its sandbox is what keeps it in its folder, so do not remove the sandbox options from its profile. On a server, [give agents a user of their own](run-on-a-server.md).
+- **The agent runs as you.** It has the rights of the user who runs the worker. Its sandbox lets it write only in its folder, so do not remove the sandbox options from its profile. It can still read most of your files, credentials included. On a server, [give agents a user of their own](run-on-a-server.md).
 - **Keep `mandor.yaml` out of other repositories.** The agents work in folders below it, and Claude Code also reads the instructions kept in every parent folder.
 
 ## Steps
@@ -39,7 +39,7 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
    apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied
    ```
 
-   Check it before you start. This prints nothing when the sandbox can work, and `Operation not permitted` when it is blocked:
+   Check it before you start. This prints nothing when the sandbox can work, and an error such as `Operation not permitted` when it is blocked:
 
    ```sh
    bwrap --ro-bind / / --unshare-user --unshare-pid --proc /proc unshare -Ur true
@@ -101,9 +101,20 @@ last output:
 
 The worktree starts from the newest default branch of `origin`, or from the local one when the clone has no `origin`. Your clone keeps its branch and files. Worktrees are never deleted; remove one you no longer need with `git worktree remove`.
 
-`mandor operation list` shows the 20 newest operations, and `mandor audit show <operation>` everything that happened to one.
+`mandor operation list` shows the 20 newest operations. `mandor audit show <operation>` tells the story of one: who asked for each step, which agent it was for, and why it was allowed.
 
-To push the work to `origin` as the branch `mandor/<operation>`, run `mandor operation publish <operation> --message <commit message>`; see [Publish the result](multi-step-workflows.md#publish-the-result).
+## Publish the result
+
+Read the changes in the worktree, then push them as a branch:
+
+```console
+$ mandor operation publish op_zt5gk5g35aey --message "feat: add the export"
+published mandor/op_zt5gk5g35aey (commits: 1, newest: 4f1c2d9a7b30)
+```
+
+`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
+
+Only a succeeded operation can be published. Publishing again sends only what is new.
 
 ## Stop or continue
 

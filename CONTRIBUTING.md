@@ -24,7 +24,7 @@ sh scripts/check-wheel.sh
 sh scripts/check-run-as.sh
 ```
 
-The last one needs Docker: it checks agents that run as another system user, in a container that has one.
+`check-wheel.sh` runs the commands of the [quick start](docs/operations/quick-start.md) as they are written there. The last one needs Docker: it checks agents that run as another system user, in a container that has one.
 
 ## Where things go
 

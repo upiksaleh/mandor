@@ -31,7 +31,7 @@ A test enforces the table. It keeps two promises:
 5. The worker stores the outcome. A worker that dies leaves its lease behind, and the next one cleans up.
 6. `mandor operation publish` hands the worktree to a publisher, which pushes it as a branch.
 
-Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them.
+Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them, starting with the event that asked for the operation if there was one.
 
 ## The life of a request of an agent
 

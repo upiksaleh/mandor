@@ -9,7 +9,7 @@ You need an [installed mandor](install.md) with a project in `mandor.yaml`, and 
 - **Nothing changes on GitHub by itself.** Only `mandor resource apply` and `update` change labels. They show you what they would do and ask first.
 - **mandor never deletes a label.** When you remove one from `mandor.yaml`, it stays on GitHub.
 - **What somebody else made is safe.** mandor overwrites a label it did not make only when you pass `--adopt`.
-- **Agents never get the credential.** Only the `mandor` command uses it, when you run it.
+- **mandor never gives the credential to an agent.** Only the `mandor` command uses it, when you run it. But an agent that runs as you can read the file it is in, unless you [give agents a user of their own](run-on-a-server.md).
 
 ## Give mandor a bot
 
@@ -144,7 +144,7 @@ desired:
 ## Notice when somebody changes one
 
 ```console
-$ mandor resource sync
+$ mandor resource sync ready-dev
 drifted   example/app github label ready-dev
     external ref: 208045948
     last seen: 2026-12-30T06:27:39+00:00
@@ -177,7 +177,7 @@ One failure does not stop the others. The command then ends with status 1, and t
 ## Good to know
 
 - Prompts can [use a label by its key](operations.md#resources-in-a-prompt), so that no agent works with a misspelled one.
-- With a [system user for the agents](run-on-a-server.md), `mandor doctor` also makes sure that this user cannot read the key. Without one, only the sandbox of an agent keeps it from the file.
+- With a [system user for the agents](run-on-a-server.md), `mandor doctor` also makes sure that this user cannot read the key. Without one, you can at least [deny Claude Code access to it](https://code.claude.com/docs/en/sandbox-setup#deny-access-to-your-credentials) in the settings of its profile, for commands and for its Read tool.
 - mandor waits a second between two changes, because GitHub asks for that.
 - mandor looks at a label again right before it changes it. A change that somebody makes within the few milliseconds after that look is overwritten, because GitHub offers no way to rule this out.
 - A `kind: project_field`, for a field of GitHub Projects, can be described already. mandor checks it, and `apply` reports that it cannot make one yet.

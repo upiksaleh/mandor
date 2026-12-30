@@ -6,10 +6,10 @@ You need a server with systemd and `sudo`, such as Ubuntu 26.04, an account ther
 
 ## What a user of their own changes
 
-Without it, agents run as you, and only their sandbox keeps them from approving their own work or using your credentials. With it, the system keeps them from:
+Without it, agents run as you. Their sandbox keeps them from approving their own work, but not from reading most of your files, credentials included. With it, the system keeps them from:
 
 - opening the database, so they cannot approve anything
-- using your git credentials, or changing your clones
+- reading your git credentials, or changing your clones
 - acting as [your bot on GitHub](manage-labels.md), as long as only you can read its key
 - stopping or changing mandor
 
@@ -147,7 +147,7 @@ The worktrees belong to `mandor-agent`, so look at them as that user. `mandor op
 sudo -u mandor-agent git -C <worktree> diff
 ```
 
-You [publish](multi-step-workflows.md#publish-the-result) as before: `mandor-agent` makes the commit, with your name and email address, and mandor pushes it from your clone, with your credentials. Only the `pre-push` hook of your clone runs for that. It sees the files of your clone, not those of the worktree.
+You [publish](first-run.md#publish-the-result) as before: `mandor-agent` makes the commit, with your name and email address, and mandor pushes it from your clone, with your credentials. Only the `pre-push` hook of your clone runs for that. It sees the files of your clone, not those of the worktree.
 
 Worktrees are never deleted by themselves. Remove one you no longer need:
 

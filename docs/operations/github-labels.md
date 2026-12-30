@@ -67,7 +67,7 @@ evt_t5k4y2klhfkh  2026-12-29T15:23:48+00:00  owner/app#12  ready-dev  example
   implement: op_mahqejlmerj6
 ```
 
-Each event shows the issue, the label, the project, and below them what came of it: an operation for each workflow, or the reason why there is none. `mandor operation status <operation>` names the issue as well.
+Each event shows the issue, the label, the project, and below them what came of it: an operation for each workflow, or the reason why there is none. `mandor operation status <operation>` names the issue as well, and `mandor audit show <operation>` who added the label.
 
 The agent works with the text the issue had when the label was added. To let it start again with a newer text, remove the label and add it again.
 

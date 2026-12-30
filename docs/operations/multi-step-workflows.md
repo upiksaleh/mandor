@@ -12,7 +12,7 @@ uv tool install specify-cli
 
 ## Run the example
 
-`mandor init` wrote the workflow `feature` with three steps: `implement`, `review`, and `fix`. If your `.mandor/` is older, run `mandor init` in an empty folder and copy `.mandor/workflow-rules/feature.yaml` and `.specify/` from there. Also copy the entry under `env` in `.mandor/agent-profiles/claude.yaml`: without it, the steps of Claude Code run without a sandbox and cannot run commands.
+`mandor init` wrote the workflow `feature` with three steps: `implement`, `review`, and `fix`.
 
 1. Look at the steps and check the files:
 
@@ -52,22 +52,9 @@ output of step review:
   ...
 ```
 
-**Read it before you publish.** `succeeded` only means that every step ended without an error. A reviewer that could not read the changes ends that way too, and only its answer tells you.
+**Read it before you [publish the result](first-run.md#publish-the-result).** `succeeded` only means that every step ended without an error. A reviewer that could not read the changes ends that way too, and only its answer tells you.
 
 After 40 lines the answer is cut. All of it is in `.specify/workflows/runs/` in the worktree, in the file `state.json` of the run.
-
-## Publish the result
-
-Read the changes in the worktree, then push them as a branch:
-
-```console
-$ mandor operation publish op_zt5gk5g35aey --message "feat: add the export"
-published mandor/op_zt5gk5g35aey (commits: 1, newest: 4f1c2d9a7b30)
-```
-
-`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
-
-Only a succeeded operation can be published. Publishing again sends only what is new.
 
 ## Wait for your approval
 

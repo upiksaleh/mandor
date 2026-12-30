@@ -50,6 +50,15 @@ The plugin API has version 0. Any release of mandor may change it.
      enabled: [echo]
    ```
 
+5. Use the engine in a workflow, for example a copy of `implement`. Start it like [any other](../operations/first-run.md), with a worker running:
+
+   ```sh
+   sed 's/^engine: .*/engine: echo/' .mandor/workflow-rules/implement.yaml > .mandor/workflow-rules/echo.yaml
+   mandor workflow run echo --project example --input task=hello
+   ```
+
+   The prompt is then in `ECHO.md` in the worktree.
+
 ## Check the result
 
 ```console
@@ -98,7 +107,7 @@ mandor decides everything else: who owns a resource, when to ask for confirmatio
 ## Good to know
 
 - Raise `MandorError` with a code from `ErrorCode` for a failure the user should see. The message ends up in `mandor operation status`.
-- Read a secret from `PluginContext.environment`, under a name that starts with `MANDOR_`: mandor never passes such a variable on to an agent.
+- Suggest variables that start with `MANDOR_` for secrets in the environment: mandor never passes such a variable on to an agent.
 - Read and write files in a worktree with commands, through `Worktree.run` and `Worktree.capture`. The folder can belong to a system user whose files mandor cannot open.
 - Run git through `Worktree.git`, never yourself. An agent can change the `.git` file of its worktree and make git run a program of its choice.
 - mandor refuses to start with a plugin that cannot be loaded, that was made for another API version, or that uses a name which is already taken.
