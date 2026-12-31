@@ -64,10 +64,15 @@ def list_operations(
             return await application.operations.list(container.caller, project, state)
 
     lines = [
-        f"{operation.operation_id}  {operation.state:<17}  {operation.project}  "
-        f"{operation.workflow}  {operation.agent}  "
-        f"{operation.created_at.isoformat(timespec='seconds')}"
-        for operation in (overview.operation for overview in asyncio.run(run()))
+        f"{overview.operation.operation_id}  {overview.operation.state:<17}  "
+        f"{overview.operation.project}  {overview.operation.workflow}  "
+        f"{overview.operation.agent}  {overview.operation.created_at.isoformat(timespec='seconds')}"
+        + (
+            f"  retry at {overview.run.retry_at.isoformat(timespec='seconds')}"
+            if overview.run and overview.run.retry_at
+            else ""
+        )
+        for overview in asyncio.run(run())
     ]
     typer.echo("\n".join(lines) or "no operations")
 
@@ -105,6 +110,10 @@ def status(ctx: typer.Context, operation: str) -> None:
         reason, *details = [plain(line) for line in found.failure.message.splitlines()] or [""]
         lines.append(f"  error: {found.failure.code}: {reason}{retryable}")
         lines += [f"  {line}" for line in details]
+    if status.retry_at:
+        lines.append(f"  next attempt: {status.retry_at.isoformat(timespec='seconds')}")
+    if status.attempts:
+        lines.append(f"  attempts: {status.attempts}")
     if status.turns:
         lines.append("  agents:")
         lines += [f"    {plain(_render_turn(turn))}" for turn in status.turns]

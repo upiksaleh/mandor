@@ -1,7 +1,8 @@
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, fields
+from datetime import datetime
 
-from sqlalchemy import false, func, insert, or_, select, update
+from sqlalchemy import false, func, insert, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mandor.core.operations.model import (
@@ -73,6 +74,46 @@ class SqlOperationRepository:
             .limit(1)
         )
         return _to_operation(row) if row else None
+
+    async def oldest_retryable(
+        self, now: datetime, busy_agents: Sequence[str], busy_items: Sequence[str]
+    ) -> Operation | None:
+        """Return a failed operation whose automatic retry is due."""
+        row = await self._session.scalar(
+            select(OperationRow)
+            .join(OperationRunRow, OperationRunRow.operation_id == OperationRow.operation_id)
+            .where(
+                OperationRow.state == OperationState.FAILED,
+                OperationRow.failure_retryable.is_(True),
+                OperationRow.agent.not_in(busy_agents),
+                OperationRunRow.retry_at.is_not(None),
+                OperationRunRow.retry_at <= now,
+                (
+                    or_(
+                        OperationRow.work_item_id.is_(None),
+                        OperationRow.work_item_id.not_in(busy_items),
+                    )
+                    if busy_items
+                    else true()
+                ),
+            )
+            .order_by(OperationRunRow.retry_at, OperationRow.created_at, OperationRow.operation_id)
+            .limit(1)
+        )
+        return _to_operation(row) if row else None
+
+    async def logs_to_delete(self, before: datetime) -> Sequence[str]:
+        rows = await self._session.scalars(
+            select(OperationRow.operation_id).where(
+                OperationRow.created_at < before,
+                or_(
+                    OperationRow.state.in_((OperationState.SUCCEEDED, OperationState.CANCELLED)),
+                    (OperationRow.state == OperationState.FAILED)
+                    & OperationRow.failure_retryable.is_(False),
+                ),
+            )
+        )
+        return list(rows)
 
     async def unfinished(
         self, work_item_id: str | None, worktree_id: str | None = None

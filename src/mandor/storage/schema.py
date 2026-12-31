@@ -1,5 +1,6 @@
+import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,7 +28,11 @@ async def migrate(path: Path) -> MigrationResult:
     """Bring the database to the newest revision, creating it when needed."""
     config = _alembic_config()
     create_database_file(path)
-    _refuse_unknown_revision(path, read_revision(path))
+    before_revision = read_revision(path)
+    _refuse_unknown_revision(path, before_revision)
+    head = _scripts().get_current_head()
+    if before_revision != head and before_revision is not None:
+        _automatic_backup(path, before_revision)
 
     def upgrade(connection: Connection) -> MigrationResult:
         context = MigrationContext.configure(connection)
@@ -58,6 +63,50 @@ def require_current_schema(path: Path) -> None:
             ErrorCode.CONFIG_INVALID,
             f"database {path} is at revision {revision or 'none'}, expected {head}; {MIGRATE_HINT}",
         )
+
+
+def backup(path: Path, destination: Path) -> None:
+    """Copy a live SQLite database without weakening its file permissions."""
+    if destination.exists():
+        raise MandorError(
+            ErrorCode.CONFIG_INVALID, f"backup destination {destination} already exists"
+        )
+    if not path.exists():
+        raise MandorError(ErrorCode.CONFIG_INVALID, f"database {path} does not exist")
+    temporary = destination.with_name(f".{destination.name}.tmp-{os.getpid()}")
+    try:
+        with (
+            closing(sqlite3.connect(path)) as source,
+            closing(sqlite3.connect(temporary)) as target,
+        ):
+            source.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("integrity check failed")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    except (OSError, sqlite3.DatabaseError) as error:
+        with suppress(FileNotFoundError):
+            temporary.unlink()
+        raise MandorError(
+            ErrorCode.CONFIG_INVALID, f"cannot back up database {path}: {error}"
+        ) from error
+
+
+def _automatic_backup(path: Path, revision: str) -> None:
+    destination = path.with_name(f"{path.name}.{revision}")
+    if not destination.exists():
+        backup(path, destination)
+    backups = sorted(
+        (
+            found
+            for found in path.parent.glob(f"{path.name}.*")
+            if found.is_file() and found.name.removeprefix(f"{path.name}.").isdigit()
+        ),
+        key=lambda found: found.stat().st_mtime,
+        reverse=True,
+    )
+    for old in backups[3:]:
+        old.unlink()
 
 
 def read_revision(path: Path) -> str | None:

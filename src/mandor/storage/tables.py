@@ -208,6 +208,8 @@ class OperationRunRow(Base):
     )
     lease_token: Mapped[str | None]
     lease_expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    attempts: Mapped[int]
     base_commit: Mapped[str | None]
     setup_done: Mapped[bool]
     pid: Mapped[int | None]

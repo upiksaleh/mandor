@@ -32,6 +32,7 @@ class LoadedConfig:
     queues: tuple[Queue, ...]
     worker: WorkerSettings
     database_path: Path
+    keep_logs_days: int
     enabled_plugins: tuple[str, ...]
     """Those that run in addition to the built-in ones."""
     plugin_settings: Mapping[str, Mapping[str, object]]
@@ -96,6 +97,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
         queues=_queues(declarations),
         worker=declarations.worker,
         database_path=database_path,
+        keep_logs_days=int(settings.storage.keep_logs.removesuffix("d")),
         enabled_plugins=declarations.plugins.enabled,
         plugin_settings=declarations.plugins.settings,
         run_as=declarations.runner.run_as,

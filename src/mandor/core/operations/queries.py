@@ -10,6 +10,7 @@ from mandor.core.events.model import WorkItem
 from mandor.core.operations.model import (
     Operation,
     OperationEvent,
+    OperationRun,
     OperationState,
     PromptSnapshot,
     operation_not_found,
@@ -31,6 +32,7 @@ class OperationOverview:
     approval: Approval | None
     """The one the operation waits for."""
     work_item: WorkItem | None
+    run: OperationRun | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +57,8 @@ class OperationStatus:
     turns: Sequence[Turn] = ()
     """What the steps of its workflow asked agents, oldest first."""
     worktree_removed_at: datetime | None = None
+    retry_at: datetime | None = None
+    attempts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +119,14 @@ class OperationQueries:
             turns = await uow.turns.of_operation(operation_id)
         approval, work_item = overview.approval, overview.work_item
         if run is None or run.base_commit is None or project is None or stored is None:
-            return OperationStatus(operation, None, approval, work_item=work_item)
+            return OperationStatus(
+                operation,
+                None,
+                approval,
+                work_item=work_item,
+                retry_at=run.retry_at if run else None,
+                attempts=run.attempts if run else 0,
+            )
         repository, place = project.repository(operation.repository), stored.place
         report = await self._runner.report(operation_id, place, repository, run.base_commit)
         step, outputs = None, ()
@@ -129,6 +140,8 @@ class OperationQueries:
         return OperationStatus(
             *(operation, report, approval, step, work_item, outputs, pull_request, turns),
             worktree_removed_at=stored.removed_at,
+            retry_at=run.retry_at,
+            attempts=run.attempts,
         )
 
     async def history(self, operation_id: str, caller: Caller) -> OperationHistory:
@@ -160,4 +173,5 @@ async def _overview(uow: UnitOfWork, operation: Operation) -> OperationOverview:
         operation,
         await uow.approvals.latest(operation.operation_id) if waits else None,
         await uow.work_items.find(operation.work_item_id) if operation.work_item_id else None,
+        await uow.runs.find(operation.operation_id),
     )

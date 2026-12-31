@@ -58,11 +58,13 @@ You need an [installed mandor](install.md), a project in `mandor.yaml`, and the 
 
    You need the token only to [let the agent ask mandor](connect-an-agent.md) later, and can replace it then.
 
-3. Start the worker in a second terminal and leave it running. It logs to standard error and runs one operation at a time by default. You can [set concurrency limits](merge-queue.md).
+3. Start the server and worker together and leave them running. Logs go to standard error, and one operation runs at a time by default. You can [set concurrency limits](merge-queue.md).
 
    ```sh
-   mandor worker run
+   mandor up
    ```
+
+   `mandor status` shows what waits for you, what is running, the merge queue, and the next retry.
 
 4. Write the task in a file and start the workflow. The command prints the ID of the operation:
 

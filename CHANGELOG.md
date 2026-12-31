@@ -6,11 +6,19 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 
 ### Upgrade notes
 
+- `mandor up` runs the server and worker together. `mandor service install` installs a user
+  systemd service, and `mandor status` summarizes operations without contacting the server.
+- `mandor db migrate` keeps the three newest SQLite backups. `mandor db backup <file>` makes an
+  explicit backup, and completed operation logs are removed after `storage.keep_logs`.
+
 - Runner plugins need `merge_tree`. GitHub queues use the new `CodeHost` methods `open_pulls`, `pull_facts`, `update_branch`, and `merge`.
 - Run `mandor db migrate` before starting this version. Existing projects have comment commands and status comments turned off. See [Work from GitHub](docs/operations/work-from-github.md) to enable them and update your workflow examples.
 - Plugins that implement `CodeHost` need to accept repository references in `check` and support `status_comment`, `NewReview` and `ReviewRequest`.
 
 ### Added
+
+- Retryable worker failures resume automatically after one, five, and fifteen minutes. Agent
+  profiles can set `on_limit: wait` to wait for a vendor quota reset without holding a worker slot.
 
 - [Merge queues](docs/operations/merge-queue.md) update pull requests, check the combined changes, and merge them one at a time per repository. Operators can manage them with `mandor merge` and `/mandor merge`. The `resolve-conflict` workflow helps repair a blocked branch.
 - `worker.parallel` and `worker.per_agent` let independent operations run together while each work item keeps its own turn.

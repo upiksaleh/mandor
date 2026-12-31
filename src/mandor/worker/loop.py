@@ -2,9 +2,11 @@ import asyncio
 from asyncio import Event
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 
 from structlog.typing import FilteringBoundLogger
 
+from mandor.core.clock import Clock, SystemClock
 from mandor.core.events.model import Event as DispatchedEvent
 from mandor.core.operations.model import OperationFailure
 from mandor.core.worktrees.service import Tidied
@@ -35,10 +37,12 @@ class Worker:
         *,
         tidy: Callable[[], Awaitable[Sequence[Tidied]]] | None = None,
         status: Callable[[], Awaitable[None]] | None = None,
+        cleanup_logs: Callable[[], Awaitable[None]] | None = None,
         queues: Mapping[str, Callable[[], Awaitable[None]]] | None = None,
         parallel: int = 1,
         per_agent: Mapping[str, int] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
+        clock: Clock | None = None,
     ) -> None:
         self._queues = queues or {}
         self._parallel = parallel
@@ -50,7 +54,9 @@ class Worker:
         self._log = log
         self._tidy = tidy
         self._status = status
+        self._cleanup_logs = cleanup_logs
         self._heartbeat_seconds = heartbeat_seconds
+        self._clock = clock or SystemClock()
 
     async def run(self, stop: Event) -> None:
         """Work until `stop` is set. An agent that is running then is stopped, not awaited."""
@@ -59,6 +65,8 @@ class Worker:
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._dispatch_events(stop))
             tasks.create_task(self._tidy_worktrees(stop))
+            if self._cleanup_logs:
+                tasks.create_task(self._tidy_logs(stop))
             if self._status:
                 tasks.create_task(self._send_status(stop))
             for ref, advance in self._queues.items():
@@ -121,6 +129,11 @@ class Worker:
                     reported[found.name] = found.kept_because
             await _is_set_within(stop, _TIDY_SECONDS)
 
+    async def _tidy_logs(self, stop: Event) -> None:
+        while self._cleanup_logs and not stop.is_set():
+            await self._cleanup_logs()
+            await _is_set_within(stop, _TIDY_SECONDS)
+
     async def _run_operations(self, stop: Event, tasks: asyncio.TaskGroup) -> None:
         # A cancelled operation can still have a live process until the next heartbeat.
         active: dict[asyncio.Task[None], Claim] = {}
@@ -173,7 +186,7 @@ class Worker:
         try:
             outcome = await self._execute(claim, halt)
         except MandorError as error:
-            outcome = OperationFailure(error.code, error.message, error.retryable)
+            outcome = _failure(error, self._clock.now())
         except (Halted, LeaseLost):
             outcome = _unavailable("the worker was stopped before the agent finished")
         finally:
@@ -247,6 +260,32 @@ class Worker:
 
 def _unavailable(message: str) -> OperationFailure:
     return OperationFailure(ErrorCode.RUNNER_UNAVAILABLE, message, retryable=True)
+
+
+def _failure(error: MandorError, now: datetime) -> OperationFailure:
+    reset = error.details.get("reset")
+    retry_at = _reset_at(str(reset), now) if reset else None
+    return OperationFailure(
+        error.code,
+        error.message,
+        error.retryable,
+        retry_at=retry_at,
+        quota_wait=bool(error.details.get("wait_for_quota")),
+    )
+
+
+def _reset_at(value: str, now: datetime) -> datetime:
+    """Parse vendor reset clocks, falling back to the documented 15-minute poll."""
+    for pattern in ("%I:%M %p", "%I %p", "%H:%M"):
+        try:
+            parsed = datetime.strptime(value.strip().replace("·", ""), pattern)
+        except ValueError:
+            continue
+        result = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+        if result <= now:
+            result += timedelta(days=1)
+        return result
+    return now + timedelta(minutes=15)
 
 
 async def _is_set_within(event: Event, seconds: float) -> bool:

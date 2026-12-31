@@ -1,5 +1,7 @@
 """One turn of Codex, which reports one JSON object per line for everything it does."""
 
+import re
+
 from pydantic import BaseModel, ValidationError
 
 from mandor.sdk import (
@@ -79,9 +81,21 @@ class Codex:
             elif entry.type in ("turn.failed", "error"):
                 problem = entry.error.message if entry.error else entry.message
         if problem or exit_code != 0 or text is None:
+            message = problem or f"ended with exit code {exit_code} and no answer"
+            if re.search(r"usage limit|rate limit|quota", message, re.I):
+                reset = re.search(r"try again at\s+([^.]*)", message, re.I)
+                raise MandorError(
+                    ErrorCode.RUNNER_UNAVAILABLE,
+                    f"codex: {message}",
+                    details={
+                        "quota": True,
+                        "reset": reset.group(1).strip() if reset else "",
+                    },
+                    retryable=True,
+                )
             raise MandorError(
                 ErrorCode.RUNNER_EXECUTION_FAILED,
-                f"codex: {problem or f'ended with exit code {exit_code} and no answer'}",
+                f"codex: {message}",
             )
         return AgentAnswer(
             text=text,

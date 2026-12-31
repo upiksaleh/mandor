@@ -30,6 +30,7 @@ class ServerSettings(Section):
 
 class StorageSettings(Section):
     url: str = "sqlite+aiosqlite:///./var/mandor.db"
+    keep_logs: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,3}d$")] = "30d"
 
     @field_validator("url")
     @classmethod

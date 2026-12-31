@@ -56,7 +56,23 @@ Your clones stay yours. mandor gives the agents a repository of their own in `/h
    ok    approvals: mandor-agent cannot open the database
    ```
 
-## Run mandor as services
+## Run mandor as a service
+
+The simplest setup uses a user-level systemd service. Run this as the account that owns the
+database, without `sudo`:
+
+```sh
+mandor service install
+systemctl --user daemon-reload
+systemctl --user enable --now mandor
+loginctl enable-linger "$USER"  # keep it running after logout
+```
+
+This starts `mandor up`, which supervises both the server and worker. Use `mandor status` when
+the server is unavailable. On a machine without systemd, run `mandor up` under another process
+supervisor.
+
+For a system-wide setup, or when separate units are preferred, use the units below.
 
 1. Store the secret of the webhook where only the system can read it:
 

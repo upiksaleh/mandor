@@ -8,6 +8,7 @@ from pathlib import Path
 from mandor.sdk.errors import ErrorCode, MandorError
 
 _FILE_NAME = "worker.lock"
+_UP_FILE_NAME = "up.lock"
 
 
 @contextmanager
@@ -48,3 +49,28 @@ def _try_lock(descriptor: int, kind: int) -> bool:
     except BlockingIOError:
         return False
     return True
+
+
+@contextmanager
+def hold_up_lock(data_path: Path) -> Generator[None]:
+    """Keep one supervisor for a data folder."""
+    descriptor = os.open(data_path / _UP_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if not _try_lock(descriptor, fcntl.LOCK_EX):
+            raise MandorError(
+                ErrorCode.RUNNER_UNAVAILABLE, "another `mandor up` is already running"
+            )
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def is_up_alive(data_path: Path) -> bool:
+    try:
+        descriptor = os.open(data_path / _UP_FILE_NAME, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        return not _try_lock(descriptor, fcntl.LOCK_SH)
+    finally:
+        os.close(descriptor)

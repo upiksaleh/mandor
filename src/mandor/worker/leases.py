@@ -1,6 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from mandor.core.approvals.model import ApprovalState, request_approval
@@ -81,6 +81,14 @@ class OperationLeases:
                 await expire(uow, approval, self._clock, self._ids, self._requester)
             operation = await uow.operations.oldest_queued(busy_agents, busy_items)
             if operation is None:
+                retrying = await uow.operations.oldest_retryable(
+                    self._clock.now(), busy_agents, busy_items
+                )
+                if retrying is not None:
+                    queued = transition(retrying, OperationState.QUEUED, self._clock.now())
+                    await uow.operations.save(queued)
+                    operation = queued.operation
+            if operation is None:
                 await uow.commit()
                 return None
             operation_id = operation.operation_id
@@ -104,6 +112,7 @@ class OperationLeases:
                 lease_expires_at=now + LEASE,
                 pid=None,
                 process_started=None,
+                retry_at=None,
             )
             approval = await uow.approvals.latest(operation_id)
             gate = approval.gate if approval else None
@@ -185,6 +194,13 @@ class OperationLeases:
             owned = _owns(lease, operation, run)
             summary = None
             if owned:
+                if failure:
+                    attempts = run.attempts + (0 if failure.quota_wait else 1)
+                    retry_at = _next_retry(now, attempts, failure)
+                    failure = replace(failure, retry_at=retry_at)
+                    run = replace(run, attempts=attempts, retry_at=retry_at)
+                else:
+                    run = replace(run, retry_at=None)
                 change = transition(operation, ended, now, failure)
                 await uow.operations.save(change)
                 operation = change.operation
@@ -201,6 +217,8 @@ class OperationLeases:
                         lease_expires_at=None,
                         pid=None,
                         process_started=None,
+                        retry_at=run.retry_at,
+                        attempts=run.attempts,
                     )
                 )
             uow.audit.add(
@@ -246,3 +264,15 @@ async def _load(uow: UnitOfWork, operation_id: str) -> tuple[Operation, Operatio
 
 def _owns(lease: Lease, operation: Operation, run: OperationRun) -> bool:
     return operation.state is OperationState.RUNNING and run.lease_token == lease.token
+
+
+def _next_retry(now: datetime, attempts: int, failure: OperationFailure) -> datetime | None:
+    """Return the next retry time, leaving the fourth failure terminal."""
+    if failure.quota_wait and failure.retry_at is None:
+        return now + timedelta(minutes=15)
+    if failure.retry_at is not None:
+        return failure.retry_at
+    if not failure.retryable or attempts >= 4:
+        return None
+    delays = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
+    return now + delays[attempts - 1]

@@ -20,6 +20,9 @@ from mandor.cli.project import project_app
 from mandor.cli.resource import resource_app
 from mandor.cli.review import review_app
 from mandor.cli.server import server_app
+from mandor.cli.service import service_app
+from mandor.cli.status import status
+from mandor.cli.up import up_app
 from mandor.cli.worker import worker_app
 from mandor.cli.workflow import workflow_app
 from mandor.cli.worktree import worktree_app
@@ -72,9 +75,11 @@ app.add_typer(review_app, name="review")
 
 
 app.add_typer(server_app, name="server")
+app.add_typer(service_app, name="service")
 
 
 app.add_typer(worker_app, name="worker")
+app.add_typer(up_app, name="up")
 
 
 app.add_typer(workflow_app, name="workflow")
@@ -118,3 +123,10 @@ def doctor(ctx: typer.Context) -> None:
         typer.echo(f"{result.status:<4}  {result.name}: {result.message}")
     if not report.healthy:
         raise typer.Exit(1)
+
+
+app.command()(status)
+
+
+if __name__ == "__main__":
+    app()

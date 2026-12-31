@@ -12,6 +12,8 @@ server:
 # Relative paths start at the folder of this file.
 storage:
   url: sqlite+aiosqlite:///./var/mandor.db
+  # Keep logs of completed operations this many days.
+  keep_logs: 30d
 
 # Plugins that came with mandor always run. A plugin you installed only runs when it is named here,
 # with the same rights as mandor itself.

@@ -109,6 +109,7 @@ class TurnProfileEntry(Section):
     env: tuple[EnvironmentEntry, ...] = ()
     timeout_minutes: Annotated[int, Field(ge=1)]
     instructions: str = ""
+    on_limit: Literal["fail", "wait"] = "fail"
 
 
 class ResourceFile(Section):
@@ -404,6 +405,7 @@ def _turn_profile(
         env=entry.env,
         timeout_minutes=entry.timeout_minutes,
         instructions=entry.instructions,
+        on_limit=entry.on_limit,
     )
 
 

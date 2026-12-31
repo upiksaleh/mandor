@@ -137,6 +137,7 @@ class TurnProfile:
     env: tuple[str, ...]
     timeout_minutes: int
     instructions: str
+    on_limit: str = "fail"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

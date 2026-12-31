@@ -55,6 +55,18 @@ class MergeService:
             )
         return matches[0]
 
+    async def summary(self) -> list[dict[str, object]]:
+        """Read the local merge queue without contacting the code host."""
+        async with self._unit_of_work() as uow:
+            result: list[dict[str, object]] = []
+            for queue in self.queues:
+                for entry in await uow.merges.entries(queue.ref):
+                    if entry.state not in ("merged", "removed"):
+                        result.append(
+                            {"repository": queue.ref, "number": entry.number, "state": entry.state}
+                        )
+            return result
+
     async def _read(self, queue: Queue, number: int) -> PullFacts:
         return await self._host.pull_facts(
             queue.ref,

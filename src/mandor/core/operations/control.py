@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from mandor.core.approvals.model import ApprovalState, request_approval, settle
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
@@ -6,6 +8,7 @@ from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.core.operations.model import (
     Operation,
     OperationState,
+    cancel_retry,
     operation_not_found,
     transition,
     transition_invalid,
@@ -35,9 +38,13 @@ class OperationControl:
                 await uow.approvals.save(
                     settle(approval, ApprovalState.CANCELLED, self._clock.now())
                 )
-        return await self._change(
+        run = await uow.runs.find(operation.operation_id)
+        cancelled = await self._change(
             uow, operation, OperationState.CANCELLED, "cancel_operation", caller
         )
+        if run:
+            await uow.runs.save(replace(run, retry_at=None))
+        return cancelled
 
     async def resume(self, operation_id: str, caller: Caller) -> Operation:
         """Queue a failed operation again, or ask again when its approval expired."""
@@ -78,6 +85,9 @@ class OperationControl:
                     )
                 )
             resumed = await self._change(uow, operation, to, "resume_operation", caller)
+            run = await uow.runs.find(operation.operation_id)
+            if run:
+                await uow.runs.save(replace(run, retry_at=None, attempts=0))
             await uow.commit()
             return resumed
 
@@ -90,7 +100,12 @@ class OperationControl:
         caller: Caller,
     ) -> Operation:
         now = self._clock.now()
-        change = transition(operation, to, now)
+        run = await uow.runs.find(operation.operation_id)
+        change = (
+            cancel_retry(operation, now)
+            if to is OperationState.CANCELLED and run and run.retry_at
+            else transition(operation, to, now)
+        )
         await uow.operations.save(change)
         uow.audit.add(
             AuditRecord(

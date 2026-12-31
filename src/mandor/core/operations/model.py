@@ -39,6 +39,8 @@ class OperationFailure:
     code: ErrorCode
     message: str
     retryable: bool
+    retry_at: datetime | None = None
+    quota_wait: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -111,6 +113,14 @@ def transition_invalid(
     )
 
 
+def cancel_retry(operation: Operation, at: datetime) -> OperationChange:
+    """Cancel an automatic retry without changing the normal transition table."""
+    if operation.state is not OperationState.FAILED:
+        raise transition_invalid(operation.operation_id, operation.state, OperationState.CANCELLED)
+    changed = replace(operation, state=OperationState.CANCELLED, revision=operation.revision + 1)
+    return OperationChange(changed, _event(changed, operation.state, at))
+
+
 def operation_not_found(operation_id: str) -> MandorError:
     return MandorError(
         ErrorCode.OPERATION_NOT_FOUND,
@@ -140,6 +150,8 @@ class OperationRun:
     operation_id: str
     lease_token: str | None = None
     lease_expires_at: datetime | None = None
+    retry_at: datetime | None = None
+    attempts: int = 0
     base_commit: str | None = None
     """Commit the worktree started from. The agent never runs before this is stored."""
     setup_done: bool = False
@@ -227,6 +239,12 @@ class OperationRepository(Protocol):
         Raises `STATE_TRANSITION_INVALID` when another process changed the state meanwhile.
         """
         ...
+
+    async def oldest_retryable(
+        self, now: datetime, busy_agents: Sequence[str], busy_items: Sequence[str]
+    ) -> Operation | None: ...
+
+    async def logs_to_delete(self, before: datetime) -> Sequence[str]: ...
 
     async def latest_for_work_item(self, work_item_id: str) -> Sequence[Operation]:
         """Return operations of a work item, newest first, including ended ones."""

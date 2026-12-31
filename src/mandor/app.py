@@ -2,8 +2,9 @@ import asyncio
 import os
 import pwd
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from contextlib import asynccontextmanager, closing
+from contextlib import AbstractContextManager, asynccontextmanager, closing, suppress
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,10 +49,10 @@ from mandor.sdk.resource_provider import ResourceCapabilities
 from mandor.sdk.runner import Runner
 from mandor.sdk.workflow_engine import OPERATION_VARIABLE
 from mandor.storage.database import open_engine
-from mandor.storage.schema import MigrationResult, migrate, require_current_schema
+from mandor.storage.schema import MigrationResult, backup, migrate, require_current_schema
 from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import OperationLeases
-from mandor.worker.lock import hold_worker_lock
+from mandor.worker.lock import hold_up_lock, hold_worker_lock, is_worker_alive
 from mandor.worker.loop import Worker
 
 if TYPE_CHECKING:
@@ -163,6 +164,18 @@ class Container:
     async def migrate_database(self) -> MigrationResult:
         return await migrate(self.load_config().database_path)
 
+    def backup_database(self, destination: Path) -> None:
+        backup(self.load_config().database_path, destination)
+
+    def data_path(self) -> Path:
+        return self.load_config().data_path
+
+    def worker_alive(self) -> bool:
+        return is_worker_alive(self.load_config().data_path)
+
+    def up_lock(self) -> AbstractContextManager[None]:
+        return hold_up_lock(self.load_config().data_path)
+
     @asynccontextmanager
     async def application(self) -> AsyncGenerator[Application]:
         async with self._database() as (config, found, unit_of_work):
@@ -201,6 +214,8 @@ class Container:
                     status=events.send_status
                     if any(p.status_comments for p in config.projects)
                     else None,
+                    clock=self.clock,
+                    cleanup_logs=partial(self._cleanup_logs, config, unit_of_work),
                 )
 
     @asynccontextmanager
@@ -293,6 +308,15 @@ class Container:
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, runner: Runner
     ) -> WorktreeService:
         return WorktreeService(unit_of_work, runner, config.worktree_rules, self.clock, self.ids)
+
+    async def _cleanup_logs(self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory) -> None:
+        cutoff = self.clock.now() - timedelta(days=config.keep_logs_days)
+        async with unit_of_work() as uow:
+            operation_ids = await uow.operations.logs_to_delete(cutoff)
+        folder = config.data_path / "logs"
+        for operation_id in operation_ids:
+            with suppress(FileNotFoundError):
+                (folder / f"{operation_id}.log").unlink()
 
     def _operation_start(
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory

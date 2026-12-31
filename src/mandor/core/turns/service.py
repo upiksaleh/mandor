@@ -106,6 +106,15 @@ class TurnService:
         try:
             answer = await self._answer(conversation, prompt, halt)
         except MandorError as error:
+            if error.details.get("quota"):
+                waiting = profile.on_limit == "wait"
+                error = MandorError(
+                    error.code,
+                    error.message,
+                    details={**error.details, "wait_for_quota": waiting},
+                    retryable=waiting,
+                    correlation_id=error.correlation_id,
+                )
             await self._record(conversation, prompt, caller, error.code)
             raise
         await self._record(conversation, prompt, caller)
