@@ -8,6 +8,7 @@ from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.ids import IdGenerator, IdPrefix
+from mandor.core.operations.control import OperationControl
 from mandor.core.operations.model import (
     IdempotencyRecord,
     InputValue,
@@ -46,6 +47,7 @@ class StartOperation:
     repository: str | None = None
     agent: str | None = None
     work_item_id: str | None = None
+    replaces: Operation | None = None
     outsider: str | None = None
     """Who wrote the inputs, when they have no say in the repository."""
 
@@ -133,9 +135,15 @@ class OperationStart:
         snapshot = _snapshot(
             change.operation, definitions, rule, profile, target, inputs, resources
         )
-        await uow.operations.save(change)
         reason = None
-        if command.outsider:
+        if command.replaces:
+            # Reusing the inputs must also preserve why they needed approval.
+            original = await uow.approvals.latest(command.replaces.operation_id)
+            reason = original.reason if original else None
+            control = OperationControl(self._unit_of_work, self._clock, self._ids)
+            await control.cancel_in(uow, command.replaces, caller)
+        await uow.operations.save(change)
+        if command.outsider and not reason:
             place = target.repository.spec.external_ref
             reason = f"{command.outsider} wrote this, and has no say in {place}"
         waits = rule.approval is ApprovalMode.BEFORE_RUN or (

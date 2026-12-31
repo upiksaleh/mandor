@@ -38,8 +38,10 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
     listed = _invoke(initialized, "workflow", "list").stdout
     assert listed == (
         "feature: prompt implement, role developer\n"
+        "fix-ci: prompt fix-ci, role developer\n"
         "implement: prompt implement, role developer\n"
         "issue-to-pr: prompt issue, role developer\n"
+        "review-pr: prompt review-pr, role developer\n"
         "revise-pr: prompt review, role developer\n"
     )
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
@@ -167,7 +169,10 @@ def test_trigger_of_a_review_knows_what_the_reviewer_wrote(initialized: Path) ->
     ("event", "label", "inputs", "reason"),
     [
         ("github.issues.opened", "x", TASK, "github.issues.opened is not supported; known events: "
-         f"github.issues.labeled, {REVIEWED}"),
+         "github.checks.failed, github.issues.labeled, "
+         f"{REVIEWED}, github.pull_request.labeled"),
+        ("github.issue_comment.created", None, TASK,
+         "github.issue_comment.created is not supported"),
         ("github.issues.labeled", None, TASK,
          "trigger.label: Field required, because github.issues.labeled adds a label"),
         (REVIEWED, "x", TASK, f"trigger.label: {REVIEWED} adds no label, so remove this line"),

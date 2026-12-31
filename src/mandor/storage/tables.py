@@ -257,6 +257,7 @@ class ApprovalRow(Base):
     channel: Mapped[str | None]
     decided_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     evidence: Mapped[str | None]
+    displayed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class PromptSnapshotRow(Base):
@@ -350,6 +351,8 @@ class ProjectRow(Base):
     project_id: Mapped[str] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(unique=True)
     active: Mapped[bool]
+    operators: Mapped[list[str]] = mapped_column(JSON)
+    status_comments: Mapped[bool]
     repositories: Mapped[list["RepositoryBindingRow"]] = relationship(
         cascade="all, delete-orphan", lazy="selectin", order_by="RepositoryBindingRow.name"
     )

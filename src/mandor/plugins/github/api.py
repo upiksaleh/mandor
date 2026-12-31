@@ -166,6 +166,27 @@ class GitHubApi:
         client = await self._signed_in(repository)
         return await self._send(client, method, f"/repos/{repository}{path}", answer, body, params)
 
+    async def job_log(self, repository: str, job: int) -> str:
+        """GitHub redirects the request to a temporary plain text download."""
+        client: Any = await self._signed_in(repository)  # GitHubKit leaves request types open.
+        try:
+            # Keep the client open until the entire redirected response has been read.
+            async with client:
+                response = await client.arequest(
+                    "GET",
+                    f"/repos/{repository}/actions/jobs/{job}/logs",
+                    headers={_VERSION_HEADER: API_VERSION},
+                    stream=True,
+                )
+                tail = ""
+                async for part in response.aiter_text(chunk_size=20_000):
+                    tail = (tail + part)[-20_000:]
+                return tail
+        except GitHubException as error:
+            if isinstance(error, RequestFailed) and error.response.status_code == 404:
+                return ""
+            raise self._failure(error) from error
+
     async def entries[Entry](
         self,
         repository: str,

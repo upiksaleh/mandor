@@ -14,6 +14,7 @@ mandor is at an early stage. It runs on one computer, does one piece of work at 
 | have one agent write and another review, or approve a plan first | [Let several agents work on a task](docs/operations/multi-step-workflows.md) |
 | get from an issue to a reviewed pull request, as a bot or as you | [Turn an issue into a pull request](docs/operations/issue-to-pull-request.md) |
 | write your own workflows and prompts | [Describe workflows, prompts, and agents](docs/operations/operations.md) |
+| approve plans, ask for reviews and follow CI fixes in GitHub | [Work from GitHub](docs/operations/work-from-github.md) |
 | start work from GitHub | [Start work with a label on GitHub](docs/operations/github-labels.md) |
 | have the same labels in every repository | [Keep labels on GitHub as you describe them](docs/operations/manage-labels.md) |
 | ask Claude Code or Codex what became of the work | [Let an agent ask mandor](docs/operations/connect-an-agent.md) |

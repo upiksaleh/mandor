@@ -1,7 +1,9 @@
+import asyncio
 import json
 from asyncio import Event
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Any, cast
 
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
@@ -41,6 +43,16 @@ class AskAgent:
     prompt: str | None = None
     """The name of a template."""
     inputs: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewAgents:
+    """Ask several reviewer profiles about the same worktree."""
+
+    operation_id: str
+    profiles: tuple[str, ...]
+    need: str
+    text: str
 
 
 class _SessionLost(Exception):
@@ -99,6 +111,99 @@ class TurnService:
         await self._record(conversation, prompt, caller)
         conversation.worktree.note(f"answer of {profile.name}", answer)
         return answer
+
+    async def review(self, command: ReviewAgents, caller: Caller, halt: Event) -> str:
+        """Run reviewers side by side and combine their verdicts without letting them edit files."""
+        required = _needed(command.need, len(command.profiles))
+        schema = (await self._definitions()).schemas["review"]
+        worktree = await self._worktree_for(command.operation_id)
+        before = await self._status(worktree, halt)
+        found = await asyncio.gather(
+            *(
+                self.ask(
+                    AskAgent(
+                        operation_id=command.operation_id,
+                        profile=profile,
+                        text=command.text,
+                        inputs={},
+                    ),
+                    caller,
+                    halt,
+                )
+                for profile in command.profiles
+            ),
+            return_exceptions=True,
+        )
+        after = await self._status(worktree, halt)
+        if before != after:
+            changed = sorted(
+                name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+            )
+            raise MandorError(
+                ErrorCode.RUNNER_EXECUTION_FAILED,
+                "reviewer changed the worktree: " + ", ".join(changed),
+            )
+        summaries: list[str] = []
+        findings: list[dict[str, object]] = []
+        approvals = 0
+        for profile, result in zip(command.profiles, found, strict=True):
+            if isinstance(result, MandorError):
+                summaries.append(f"reviewer failed: {profile}: {result.code}")
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            raw, problems = read_answer(result, schema.content)
+            if problems:
+                summaries.append(f"reviewer failed: {profile}: invalid review")
+                continue
+            answer = cast(dict[str, Any], raw)
+            approvals += answer["verdict"] == "approve"
+            summaries.append(f"{profile}: {answer['summary']}")
+            for item in answer["findings"]:
+                findings.append({**item, "text": f"[{profile}] {item['text']}"})
+        verdict = "approve" if approvals >= required else "request_changes"
+        return json.dumps(
+            {"verdict": verdict, "summary": "\n".join(summaries), "findings": findings},
+            ensure_ascii=False,
+        )
+
+    async def _worktree_for(self, operation_id: str) -> Worktree:
+        async with self._unit_of_work() as uow:
+            operation = await uow.operations.find(operation_id)
+            if operation is None:
+                raise operation_not_found(operation_id)
+            _require_running(operation)
+            project = await uow.projects.find(operation.project)
+            stored = await uow.worktrees.of_operation(operation_id)
+        if project is None or stored is None:
+            raise LookupError(f"{operation_id} has no worktree or project")
+        return self._runner.worktree(
+            operation_id, stored.place, project.repository(operation.repository)
+        )
+
+    @staticmethod
+    async def _status(worktree: Worktree, halt: Event) -> dict[str, str]:
+        async def git(*args: str) -> str:
+            code, output, errors = await worktree.git(*args, timeout_seconds=30, halt=halt)
+            # A difference is the expected result of comparing an untracked file with /dev/null.
+            if code and not (code == 1 and "--no-index" in args):
+                raise MandorError(
+                    ErrorCode.RUNNER_EXECUTION_FAILED, errors.strip() or "cannot read worktree"
+                )
+            return output
+
+        status = await git(
+            "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"
+        )
+        files = {"HEAD": await git("rev-parse", "HEAD")}
+        for entry in status.split("\0"):
+            if not entry:
+                continue
+            name = entry[3:]
+            base = ("--no-index", "--", "/dev/null") if entry.startswith("??") else ("HEAD", "--")
+            diff = await git("diff", "--binary", "--no-ext-diff", "--no-textconv", *base, name)
+            files[name] = digest((entry + diff).encode())
+        return files
 
     async def _prompt(
         self,
@@ -348,3 +453,21 @@ def _without(total: TokenUsage, earlier: Sequence[Turn]) -> TokenUsage:
         from_cache=max(0, total.from_cache - sum(usage.from_cache for usage in known)),
         written=max(0, total.written - sum(usage.written for usage in known)),
     )
+
+
+def _needed(value: str, count: int) -> int:
+    if value == "all":
+        return count
+    if value == "any":
+        return 1
+    try:
+        needed = int(value)
+    except ValueError:
+        raise MandorError(
+            ErrorCode.PROMPT_CONTEXT_INCOMPLETE, "--need must be all, any, or a number"
+        ) from None
+    if needed < 1 or needed > count:
+        raise MandorError(
+            ErrorCode.PROMPT_CONTEXT_INCOMPLETE, f"--need must be between 1 and {count}"
+        )
+    return needed

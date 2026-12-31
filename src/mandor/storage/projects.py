@@ -32,6 +32,8 @@ class SqlProjectRepository:
                 project_id=project.project_id,
                 name=project.name,
                 active=project.active,
+                operators=list(project.operators),
+                status_comments=project.status_comments,
                 repositories=[
                     RepositoryBindingRow(
                         repository_id=binding.repository_id,
@@ -54,6 +56,8 @@ def _to_project(row: ProjectRow) -> Project:
         project_id=row.project_id,
         name=row.name,
         active=row.active,
+        operators=tuple(row.operators or ()),
+        status_comments=row.status_comments,
         repositories=tuple(
             RepositoryBinding(
                 repository_id=binding.repository_id,

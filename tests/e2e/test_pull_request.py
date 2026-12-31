@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -57,6 +58,8 @@ with pathlib.Path({calls!r}).open("a") as calls:
 answer = "Done."
 if "write a short plan" in prompt:
     answer = pathlib.Path({plan!r}).read_text()
+elif "Fix the failing checks" in prompt and "expected green" in prompt:
+    result.write_text("fixed: green")
 elif wish := re.search("Write (.+) instead", prompt):
     result.write_text(f"fixed: {{wish[1]}}")
     answer = f"It says {{wish[1]}} now.\\n\\nCommit: fix: say {{wish[1]}}"
@@ -138,6 +141,13 @@ class Installation:
     def start_worker(self) -> subprocess.Popen[bytes]:
         return self.start("worker", "run")
 
+    def start_polling(self) -> None:
+        self.start("server", "run")
+        self.start_worker()
+        self.wait_until(
+            lambda: sum(r.path.endswith("/issues/comments") for r in self.github.requests) >= 2
+        )
+
     def status_when(self, operation: str, state: str) -> str:
         deadline = time.monotonic() + 60
         while True:
@@ -185,6 +195,8 @@ def installation(
 ) -> Iterator[Installation]:
     if shutil.which("specify") is None:
         pytest.fail("these tests need Spec Kit: uv tool install specify-cli==1.4.5")
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        monkeypatch.setenv("MANDOR_SERVER__PORT", str(listener.getsockname()[1]))
     installation = Installation(tmp_path, github)
     github.repositories_folder = tmp_path / "github"
     for _ in range(12):
@@ -438,3 +450,122 @@ def test_killed_worker_leads_to_one_commit_and_one_pull_request(
     assert len([item for item in github.items["owner/app"] if "head" in item]) == 1
     assert len(github.comments["owner/app", 1]) == 1
     assert len(installation.calls()) == 1
+
+
+def test_work_from_github_without_operator_commands(
+    installation: Installation, github: Any
+) -> None:
+    folder = installation.folder
+    settings = CONFIG.replace(
+        "  example:\n", "  example:\n    operators: ['github:ada']\n    status_comments: true\n"
+    )
+    settings = settings.replace(
+        "app.pem",
+        """app.pem
+      events: poll
+      bots:
+        reviewer: {client_id: Iv23liReviewer, credential_ref: 'file://github-app.pem'}""",
+    )
+    (folder / "mandor.yaml").write_text(settings)
+    for name in ("issue-to-pr", "review-pr", "fix-ci"):
+        installation.add_trigger(name)
+    profiles = folder / ".mandor" / "agent-profiles"
+    (profiles / "security.yaml").write_text(
+        (profiles / "reviewer.yaml").read_text() + "instructions: Check access controls.\n"
+    )
+    review = folder / ".specify" / "workflows" / "review-pr" / "workflow.yml"
+    prompt = folder / ".mandor" / "prompts" / "review-pr.md"
+    prompt.write_text(
+        prompt.read_text().replace("default('reviewer')", "default('reviewer,security')")
+    )
+    review.write_text(
+        review.read_text().replace(
+            'submit-review "$number"', 'submit-review "$number" --as reviewer'
+        )
+    )
+    repo = "owner/app"
+    github.permissions.update(checks="read", actions="read")
+    github.add_issue(repo, Access("ada"), title="Export fails", author_association="OWNER")
+    installation.start_polling()
+
+    def status(number: int, workflow: str) -> str:
+        matches = [
+            c["body"]
+            for c in github.comments.get((repo, number), [])
+            if f"Workflow: `{workflow}`" in c["body"]
+        ]
+        assert len(matches) <= 1
+        if matches:
+            assert "**failed**" not in matches[0], matches[0]
+            return matches[0]
+        return ""
+
+    github.label(repo, 13, "ready-dev")
+    installation.wait_until(lambda: "Here is the plan." in status(13, "issue-to-pr"))
+    assert installation.steps() == ["plan"]
+    github.comment(repo, 13, "ada", "/mandor approve")
+    installation.wait_until(lambda: "**succeeded**" in status(13, "issue-to-pr"))
+    [pull] = [item for item in github.items[repo] if "head" in item]
+    assert pull["html_url"] in status(13, "issue-to-pr")
+    branch = pull["head"]["ref"]
+    first = _git(installation.origin, "rev-parse", branch)
+    pull["head"]["sha"] = first
+    github.label(repo, 14, "review")
+    installation.wait_until(lambda: "**succeeded**" in status(14, "review-pr"))
+    [submitted] = github.reviews[repo, 14]
+    assert submitted["user"]["login"] == "second[bot]"
+    assert submitted["state"] == "APPROVED"
+    assert "security: It is fixed." in submitted["body"]
+    assert "reviewer: It is fixed." in submitted["body"]
+    assert any("Check access controls." in prompt for *_, prompt in installation.calls())
+
+    def check(sha: str) -> str:
+        result = _git(installation.origin, "show", f"{sha}:result")
+        conclusion = "success" if result == "fixed: green" else "failure"
+        github.check_runs[repo, sha] = [
+            {
+                "name": "export",
+                "status": "completed",
+                "conclusion": conclusion,
+                "output": {"text": f"expected green, got {result}"},
+            }
+        ]
+        return conclusion
+
+    assert check(first) == "failure"
+    installation.wait_until(lambda: "**succeeded**" in status(14, "fix-ci"))
+    new = _git(installation.origin, "rev-parse", branch)
+    assert _git(installation.origin, "rev-parse", f"{new}^") == first
+    assert check(new) == "success"
+    pull["head"]["sha"] = new
+    installation.wait_until(
+        lambda: any(r.path.endswith(f"/commits/{new}/check-runs") for r in github.requests)
+    )
+    calls = installation.calls()
+    assert len({place for _, _, place, _ in calls}) == 1
+    assert [
+        args for who, args, _, prompt in calls if who == "claude" and "expected green" in prompt
+    ] == [["--resume", calls[0][1][-1]]]
+    assert len([item for item in github.items[repo] if "head" in item]) == 1
+
+
+def test_comment_reviews_a_teammates_branch(installation: Installation, github: Any) -> None:
+    repo = "owner/app"
+    folder, clone = installation.folder, installation.clone
+    config = CONFIG.replace("app.pem", "app.pem\n      events: poll")
+    config = config.replace("  example:\n", "  example:\n    operators: ['github:ada']\n")
+    (folder / "mandor.yaml").write_text(config)
+    (clone / "result").write_text("wrong")
+    _git(clone, "add", "result")
+    _git(clone, "commit", "-m", "feat: export lists")
+    _git(clone, "push", "origin", "HEAD:refs/heads/feature")
+    pull = github.add_pull(repo, "feature", by="grace")
+    pull.update(title="Fix #42", author_association="COLLABORATOR")
+    installation.start_polling()
+    github.comment(repo, 13, "ada", "/mandor review reviewer")
+    installation.wait_until(lambda: bool(github.reviews.get((repo, 13))))
+    [review] = github.reviews[repo, 13]
+    assert review["state"] == "CHANGES_REQUESTED"
+    assert review["user"]["login"] == "octoapp[bot]"
+    assert "[reviewer] result:1 is wrong" in review["body"]
+    assert _git(installation.origin, "show", "feature:result") == "wrong"

@@ -1,13 +1,14 @@
 """Issues, comments, and pull requests on GitHub, as whoever the settings or a command choose."""
 
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, RootModel
+from pydantic import AwareDatetime, BaseModel, RootModel
 
 from mandor.plugins.github.identities import Identities
-from mandor.plugins.github.reviews import Reviews, comments_of
+from mandor.plugins.github.reviews import Reviews, User, comments_of
 from mandor.plugins.github.settings import ActAs, no_actor, read_settings
 from mandor.sdk import (
     CheckResult,
@@ -19,10 +20,12 @@ from mandor.sdk import (
     MandorError,
     NewComment,
     NewIssue,
-    NewItem,
     NewPullRequest,
+    NewReview,
     PluginContext,
     Review,
+    ReviewRequest,
+    ReviewSubmission,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +41,7 @@ _FOR_COMMENTS = {"issues": "write", "pull_requests": "write"}
 # Without the second one, GitHub answers that it cannot read the branches.
 _FOR_PULL_REQUESTS = {"pull_requests": "write", "contents": "read"}
 _FOR_REVIEWS = {"pull_requests": "read"}
+_FOR_REVIEW_ACTIONS = {"pull_requests": "write"}
 _FOR_PUSHES = {"contents": "write"}
 
 
@@ -53,16 +57,55 @@ class _Items(RootModel[list[_Item]]):
     pass
 
 
+class _ReviewItem(BaseModel):
+    user: User | None
+    html_url: str
+    body: str | None = None
+
+
+class _ReviewItems(RootModel[list[_ReviewItem]]):
+    pass
+
+
+class _CommentItem(_ReviewItem):
+    id: int
+    updated_at: AwareDatetime
+
+
+class _CommentItems(RootModel[list[_CommentItem]]):
+    pass
+
+
+class _PullInfo(BaseModel):
+    number: int
+    html_url: str = ""
+    user: User | None = None
+    requested_reviewers: list[User] = []
+
+
+class _File(BaseModel):
+    filename: str
+    patch: str | None = None
+
+
+class _Files(RootModel[list[_File]]):
+    pass
+
+
+class _Response(BaseModel):
+    html_url: str | None = None
+
+
 class GitHubCodeHost:
     def __init__(self, context: PluginContext) -> None:
         settings = read_settings(context.settings) if context.settings else None
+        self._settings = settings
         self._identities = Identities(context, settings)
         self._act_as = settings.act_as if settings else ActAs()
-        self._has_settings = settings is not None
 
-    async def check(self) -> tuple[CheckResult, ...]:
+    async def check(self, repositories: tuple[str, ...] = ()) -> tuple[CheckResult, ...]:
         """Report everybody but the bot, which looks after the labels as well."""
-        if not self._has_settings:
+        if not self._settings:
             return ()
         results: list[CheckResult] = []
         for identity in sorted(self._act_as.signed_in - {"bot"}):
@@ -73,6 +116,17 @@ class GitHubCodeHost:
                 message = error.message
                 status = CheckStatus.WARN if error.retryable else CheckStatus.FAIL
             results.append(CheckResult(f"github {identity}", status, message))
+        if self._settings.events == "poll":
+            for repository in repositories:
+                for permission in ("checks", "actions"):
+                    name = f"github {permission} {repository}"
+                    try:
+                        api = await self._identities.sign_in("bot", {permission: "read"})
+                        await api.require_access(repository)
+                    except MandorError as error:
+                        results.append(CheckResult(name, CheckStatus.WARN, error.message))
+                    else:
+                        results.append(CheckResult(name, CheckStatus.OK, "read access"))
         return tuple(results)
 
     async def log_in(self, show: Callable[[str, str], None]) -> str:
@@ -88,6 +142,14 @@ class GitHubCodeHost:
 
     async def create(self, request: CreateRequest) -> Created:
         item, repository = request.item, request.repository_ref
+        if isinstance(item, NewReview):
+            return await self.submit_review(
+                repository, item.number, item.review, request.identity, request.marker
+            )
+        if isinstance(item, ReviewRequest):
+            return await self.request_review(
+                repository, item.number, item.reviewers, request.identity
+            )
         path, fields = _request_for(item, request.marker)
         made = await (await self._sign_in(request)).request(repository, "POST", path, _Item, fields)
         if made is None and isinstance(item, NewComment):
@@ -103,6 +165,26 @@ class GitHubCodeHost:
     async def find(self, request: CreateRequest, since: datetime) -> Created | None:
         item, repository = request.item, request.repository_ref
         api = await self._sign_in(request)
+        if isinstance(item, ReviewRequest):
+            pull = await api.request(repository, "GET", f"/pulls/{item.number}", _PullInfo)
+            if pull and set(item.reviewers) <= {user.login for user in pull.requested_reviewers}:
+                return Created(
+                    number=item.number, url=pull.html_url, ref=f"{repository}#{item.number}"
+                )
+            return None
+        if isinstance(item, NewReview):
+            login = await api.login()
+            path = f"/pulls/{item.number}/reviews"
+            async for made in api.entries(repository, path, _ReviewItems):
+                if (
+                    made.user
+                    and made.user.login == login
+                    and (made.body or "").endswith(_hidden(request.marker))
+                ):
+                    return Created(
+                        number=item.number, url=made.html_url, ref=f"{repository}#{item.number}"
+                    )
+            return None
         if isinstance(item, NewPullRequest):
             head = f"{repository.split('/')[0]}:{item.head}"
             async for found in api.entries(repository, "/pulls", _Items, state="open", head=head):
@@ -132,6 +214,150 @@ class GitHubCodeHost:
         comments = await comments_of(api, repository_ref, number, newest)
         return Review(author=newest.author, body=newest.body or "", comments=comments)
 
+    async def request_review(
+        self, repository_ref: str, number: int, reviewers: tuple[str, ...], identity: str | None
+    ) -> Created:
+        if not reviewers:
+            raise MandorError(ErrorCode.RESOURCE_SPEC_INVALID, "at least one reviewer is required")
+        api = await self._identities.sign_in(
+            identity or self._act_as.pull_request or self._act_as.default, _FOR_REVIEW_ACTIONS
+        )
+        found = await api.request(
+            repository_ref,
+            "POST",
+            f"/pulls/{number}/requested_reviewers",
+            _Response,
+            {"reviewers": list(dict.fromkeys(reviewers))},
+        )
+        if found is None:
+            raise MandorError(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"there is no pull request {number} in {repository_ref}",
+            )
+
+        return Created(
+            number=number,
+            url=found.html_url or f"https://github.com/{repository_ref}/pull/{number}",
+            ref=f"{repository_ref}#{number}",
+        )
+
+    async def status_comment(
+        self,
+        repository_ref: str,
+        number: int,
+        marker: str,
+        body: str,
+        identity: str | None,
+    ) -> Created:
+        chosen = identity or self._act_as.comment or self._act_as.default
+        api = await self._identities.sign_in(chosen, _FOR_COMMENTS)
+        hidden = _status_marker(marker)
+        text = _text(body, hidden)
+        login = await api.login()
+        existing = None
+        async for comment in api.entries(
+            repository_ref, f"/issues/{number}/comments", _CommentItems
+        ):
+            if (
+                comment.user
+                and comment.user.login == login
+                and (comment.body or "").endswith(hidden)
+            ):
+                existing = comment
+                break
+        if existing:
+            found = await api.request(
+                repository_ref,
+                "PATCH",
+                f"/issues/comments/{existing.id}",
+                _CommentItem,
+                {"body": text},
+            )
+        else:
+            found = await api.request(
+                repository_ref,
+                "POST",
+                f"/issues/{number}/comments",
+                _CommentItem,
+                {"body": text},
+            )
+        if found is None:
+            raise MandorError(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"there is no issue or pull request {number} in {repository_ref}",
+            )
+        return Created(
+            number=number,
+            url=found.html_url,
+            ref=f"{repository_ref}#{number}",
+            updated_at=found.updated_at,
+        )
+
+    async def submit_review(
+        self,
+        repository_ref: str,
+        number: int,
+        review: ReviewSubmission,
+        identity: str | None,
+        marker: str = "",
+    ) -> Created:
+        chosen = identity or self._act_as.pull_request or self._act_as.default
+        api = await self._identities.sign_in(chosen, _FOR_REVIEW_ACTIONS)
+        pull = await api.request(repository_ref, "GET", f"/pulls/{number}", _PullInfo)
+        if pull is None:
+            raise MandorError(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"there is no pull request {number} in {repository_ref}",
+            )
+        valid = await _valid_review_lines(api, repository_ref, number)
+        inline: list[dict[str, object]] = []
+        rest: list[str] = []
+        for comment in review.comments:
+            if comment.line is not None and (comment.path, comment.line) in valid:
+                inline.append(
+                    {
+                        "path": comment.path,
+                        "line": comment.line,
+                        "side": "RIGHT",
+                        "body": comment.body,
+                    }
+                )
+            else:
+                rest.append(str(comment))
+        body = review.body.strip()
+        if rest:
+            body = "\n\n".join(
+                part
+                for part in (body, "Findings outside the current diff:\n" + "\n".join(rest))
+                if part
+            )
+        body = _text(body or "No findings.", _hidden(marker) if marker else "")
+        event = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES"}.get(review.verdict)
+        if event is None:
+            raise MandorError(
+                ErrorCode.RESOURCE_SPEC_INVALID,
+                "review verdict must be approve or request_changes",
+            )
+        if pull.user and pull.user.login == await api.login():
+            event = "COMMENT"
+        fields: dict[str, object] = {"event": event, "body": body}
+        if inline:
+            fields["comments"] = inline
+        made = await api.request(
+            repository_ref,
+            "POST",
+            f"/pulls/{number}/reviews",
+            _Response,
+            fields,
+        )
+        if made is None:
+            raise MandorError(ErrorCode.RESOURCE_NOT_FOUND, f"cannot review pull request {number}")
+        return Created(
+            number=number,
+            url=made.html_url or f"{repository_ref}#{number}",
+            ref=f"{repository_ref}#{number}",
+        )
+
     async def git_access(self, repository_ref: str, identity: str | None) -> GitAccess | None:
         identity = identity or self._act_as.push
         if identity == "user":
@@ -145,7 +371,7 @@ class GitHubCodeHost:
             username="x-access-token",
             token=await api.token(repository_ref),
             # A commit the operator makes through the App is still theirs.
-            author=await api.author(repository_ref) if identity == "bot" else None,
+            author=await api.author(repository_ref) if identity != "user-bot" else None,
         )
 
     async def _sign_in(self, request: CreateRequest) -> "GitHubApi":
@@ -153,6 +379,8 @@ class GitHubCodeHost:
             NewIssue: _FOR_ISSUES,
             NewComment: _FOR_COMMENTS,
             NewPullRequest: _FOR_PULL_REQUESTS,
+            NewReview: _FOR_REVIEW_ACTIONS,
+            ReviewRequest: _FOR_REVIEW_ACTIONS,
         }
         return await self._identities.sign_in(
             self._identity(request), permissions[type(request.item)]
@@ -163,11 +391,15 @@ class GitHubCodeHost:
             NewIssue: self._act_as.issue,
             NewComment: self._act_as.comment,
             NewPullRequest: self._act_as.pull_request,
+            NewReview: self._act_as.pull_request,
+            ReviewRequest: self._act_as.pull_request,
         }
         return request.identity or chosen[type(request.item)] or self._act_as.default
 
 
-def _request_for(item: NewItem, marker: str) -> tuple[str, dict[str, object]]:
+def _request_for(
+    item: NewIssue | NewComment | NewPullRequest, marker: str
+) -> tuple[str, dict[str, object]]:
     """Return where to send an item, and its fields."""
     if isinstance(item, NewIssue):
         body = _text(item.body, _hidden(marker))
@@ -188,6 +420,10 @@ def _hidden(marker: str) -> str:
     return f"\n\n<!-- mandor:{marker} -->"
 
 
+def _status_marker(operation_id: str) -> str:
+    return f"\n\n<!-- mandor:status:{operation_id} -->"
+
+
 def _text(text: str, end: str = "") -> str:
     """Cut a text GitHub would refuse, because the work it tells about is already done."""
     room = _LONGEST_TEXT - len(end)
@@ -204,3 +440,16 @@ def _created(request: CreateRequest, found: _Item) -> Created:
             ErrorCode.RESOURCE_PROVIDER_UNAVAILABLE, "GitHub gave an answer that mandor cannot read"
         )
     return Created(number=number, url=found.html_url, ref=f"{request.repository_ref}#{number}")
+
+
+async def _valid_review_lines(
+    api: "GitHubApi", repository: str, number: int
+) -> set[tuple[str, int]]:
+    valid: set[tuple[str, int]] = set()
+    async for file in api.entries(repository, f"/pulls/{number}/files", _Files):
+        if not file.patch:
+            continue
+        for match in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", file.patch, re.M):
+            start, count = int(match[1]), int(match[2] or "1")
+            valid.update((file.filename, line) for line in range(start, start + count))
+    return valid

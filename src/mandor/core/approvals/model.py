@@ -42,6 +42,7 @@ class Approval:
     channel: str | None = None
     decided_at: datetime | None = None
     evidence: str | None = None
+    displayed_at: datetime | None = None
 
 
 def request_approval(

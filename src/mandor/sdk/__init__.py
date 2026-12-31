@@ -16,8 +16,11 @@ from mandor.sdk.code_host import (
     NewIssue,
     NewItem,
     NewPullRequest,
+    NewReview,
     Review,
     ReviewComment,
+    ReviewRequest,
+    ReviewSubmission,
 )
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import (
@@ -103,6 +106,7 @@ __all__ = [
     "NewIssue",
     "NewItem",
     "NewPullRequest",
+    "NewReview",
     "ObserveResourceRequest",
     "ObservedResource",
     "OnLine",
@@ -123,6 +127,8 @@ __all__ = [
     "ResourceProvider",
     "Review",
     "ReviewComment",
+    "ReviewRequest",
+    "ReviewSubmission",
     "RunReport",
     "RunRequest",
     "Runner",

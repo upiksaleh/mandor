@@ -33,6 +33,7 @@ class Worker:
         log: FilteringBoundLogger,
         *,
         tidy: Callable[[], Awaitable[Sequence[Tidied]]] | None = None,
+        status: Callable[[], Awaitable[None]] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
     ) -> None:
         self._leases = leases
@@ -41,6 +42,7 @@ class Worker:
         self._engines = engines
         self._log = log
         self._tidy = tidy
+        self._status = status
         self._heartbeat_seconds = heartbeat_seconds
 
     async def run(self, stop: Event) -> None:
@@ -51,7 +53,14 @@ class Worker:
             tasks.create_task(self._dispatch_events(stop))
             tasks.create_task(self._run_operations(stop))
             tasks.create_task(self._tidy_worktrees(stop))
+            if self._status:
+                tasks.create_task(self._send_status(stop))
         self._log.info("worker_stopped")
+
+    async def _send_status(self, stop: Event) -> None:
+        while self._status and not stop.is_set():
+            await self._status()
+            await _is_set_within(stop, _IDLE_SECONDS)
 
     async def _dispatch_events(self, stop: Event) -> None:
         """Look at every event soon, because an agent can keep the operations waiting for hours."""

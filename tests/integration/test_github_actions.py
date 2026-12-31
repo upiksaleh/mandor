@@ -660,3 +660,43 @@ def test_login_and_logout_are_recorded_without_the_token(site: Site) -> None:
     data = site.folder / "var"
     content = b"".join(file.read_bytes() for file in data.glob("mandor.db*"))
     assert token.encode() not in content
+
+
+def test_opening_a_pull_request_can_also_ask_people_to_review(site: Site, operation: str) -> None:
+    site.pr("--reviewers", "grace,alex")
+    [request] = [r for r in site.github.requests if r.path.endswith("/requested_reviewers")]
+    assert request.path == f"{PULLS}/2/requested_reviewers"
+    assert request.body == {"reviewers": ["grace", "alex"]}
+
+
+def test_repeated_review_steps_recover_lost_responses(site: Site, operation: str) -> None:
+    github = site.github
+    _git(site.clone, "push", "origin", "HEAD:refs/heads/fix")
+    github.add_pull("owner/app", "fix", by="ada")
+    github.lost.extend(
+        [
+            ("POST", "/repos/owner/app/pulls/2/requested_reviewers"),
+            ("POST", "/repos/owner/app/pulls/2/reviews"),
+        ]
+    )
+    github.permissions.pop("issues")
+    review = '{"verdict":"request_changes","summary":"Fix it.","findings":[]}'
+    for _ in range(2):
+        site.run("github", "request-review", "2", "--reviewers", "grace,alex")
+        site.run("github", "submit-review", "2", stdin=review)
+    [sent] = github.reviews["owner/app", 2]
+    assert sent["state"] == "CHANGES_REQUESTED"
+    assert (
+        len(
+            [
+                r
+                for r in github.requests
+                if r.method == "POST" and r.path.endswith("/requested_reviewers")
+            ]
+        )
+        == 1
+    )
+    audit = site.run("audit", "show", operation)
+    assert "create_review succeeded" in audit
+    assert "github:octoapp[bot]" in audit
+    assert "Fix it." not in audit

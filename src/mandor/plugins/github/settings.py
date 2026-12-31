@@ -10,6 +10,7 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from mandor.sdk import ErrorCode, MandorError
@@ -17,7 +18,7 @@ from mandor.sdk import ErrorCode, MandorError
 SETTINGS = "plugins.settings.github"
 API_VERSION = "2026-03-10"
 
-Identity = Literal["bot", "user-bot", "user"]
+Identity = str
 
 
 class ActAs(BaseModel):
@@ -38,6 +39,13 @@ class ActAs(BaseModel):
         return used if self.push == "user" else used | {self.push}
 
 
+class GitHubBotSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    client_id: Annotated[str, Field(min_length=1)]
+    credential_ref: Annotated[str, Field(pattern=r"^(env|file)://.+$")]
+
+
 class GitHubSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -47,6 +55,7 @@ class GitHubSettings(BaseModel):
         default=None, validate_default=True
     )
     act_as: ActAs = ActAs()
+    bots: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]*$")], GitHubBotSettings] = {}
     events: Literal["webhook", "poll"] = "webhook"
     """Whether GitHub sends what happens there, or mandor asks for it as the bot."""
 
@@ -64,6 +73,17 @@ class GitHubSettings(BaseModel):
             raise ValueError("mandor can only ask GitHub with a credential_ref")
         return value
 
+    @model_validator(mode="after")
+    def _known_identities(self) -> "GitHubSettings":
+        if self.bots.keys() & {"bot", "user", "user-bot"}:
+            raise ValueError("bots: choose a name other than bot, user, or user-bot")
+        for field, identity in self.act_as.model_dump().items():
+            if identity is None:
+                continue
+            if identity not in {"bot", "user-bot", "user"} and identity not in self.bots:
+                raise ValueError(f"act_as.{field}: unknown identity")
+        return self
+
 
 def read_settings(settings: Mapping[str, object]) -> GitHubSettings:
     try:
@@ -77,15 +97,18 @@ def read_settings(settings: Mapping[str, object]) -> GitHubSettings:
 
 def problems_of(error: ValidationError) -> list[str]:
     """Describe each mistake by its key, never by the value, which may be a secret."""
-    return [
-        f"{'.'.join(str(part) for part in problem['loc'])}: "
-        + (
+    problems: list[str] = []
+    for problem in error.errors(include_url=False, include_context=False, include_input=False):
+        message = (
             "unknown key"
             if problem["type"] == "extra_forbidden"
             else problem["msg"].removeprefix("Value error, ")
         )
-        for problem in error.errors(include_url=False, include_context=False, include_input=False)
-    ]
+        path = ".".join(str(part) for part in problem["loc"])
+        if not path and message.startswith("act_as.") and ": " in message:
+            path, message = message.split(": ", 1)
+        problems.append(f"{path}: {message}")
+    return problems
 
 
 def no_actor(message: str) -> MandorError:

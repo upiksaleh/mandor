@@ -22,6 +22,7 @@ from mandor.sdk import (
     NewPullRequest,
     PluginContext,
     ReviewComment,
+    ReviewSubmission,
 )
 
 TOKEN = "github_pat_of_octocat"
@@ -553,6 +554,56 @@ async def test_review_of_nothing_is_reported(host: HostFactory) -> None:
     assert refusal.code is ErrorCode.RESOURCE_NOT_FOUND
 
 
+async def test_people_can_be_requested_to_review_a_pull_request(
+    github: Any, host: HostFactory
+) -> None:
+    await host().create(_request(PULL))
+    await host().request_review("owner/app", 1, ("ada", "grace"), None)
+    request = [found for found in github.requests if found.path.endswith("/requested_reviewers")]
+    assert request[-1].body == {"reviewers": ["ada", "grace"]}
+
+
+async def test_a_pull_request_author_gets_a_comment_instead_of_a_review(
+    github: Any, host: HostFactory
+) -> None:
+    github.add_pull("owner/app", "fix/1", by="octoapp[bot]")
+    found = await host().submit_review(
+        "owner/app", 1, ReviewSubmission(verdict="request_changes", body="Please fix it."), None
+    )
+    [review] = github.reviews["owner/app", 1]
+    assert found.url == review["html_url"]
+    assert review["state"] == "COMMENTED"
+    assert review["body"] == "Please fix it."
+
+
+async def test_review_comments_outside_the_diff_are_put_in_the_body(
+    github: Any, host: HostFactory
+) -> None:
+    github.add_pull("owner/app", "fix/1", by="octocat")
+    await host().submit_review(
+        "owner/app",
+        1,
+        ReviewSubmission(
+            verdict="request_changes",
+            body="Please fix it.",
+            comments=(
+                ReviewComment(path="a.py", line=2, body="inline"),
+                ReviewComment(path="missing.py", line=9, body="whole file is missing"),
+            ),
+        ),
+        None,
+    )
+    [request] = [
+        found
+        for found in github.requests
+        if found.path.endswith("/reviews") and found.method == "POST"
+    ]
+    assert request.body["comments"] == [
+        {"path": "a.py", "line": 2, "side": "RIGHT", "body": "inline"}
+    ]
+    assert "missing.py:9: whole file is missing" in request.body["body"]
+
+
 # Git
 
 
@@ -570,3 +621,10 @@ async def test_git_gets_an_author_only_for_the_bot(
     assert (user_bot.actor, user_bot.author) == ("github:octocat via octoapp", None)
     assert await host().git_access("owner/app", None) is None
     assert await host({}).git_access("owner/app", None) is None
+
+
+async def test_doctor_names_only_missing_ci_permissions(github: Any, host: HostFactory) -> None:
+    github.permissions.update(checks="read")
+    checks, actions = await host({**APP, "events": "poll"}).check(("owner/app",))
+    assert checks.status is CheckStatus.OK
+    assert actions.status is CheckStatus.WARN and '"Actions", read-only' in actions.message

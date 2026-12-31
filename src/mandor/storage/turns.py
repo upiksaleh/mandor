@@ -8,6 +8,7 @@ from mandor.core.turns.model import AgentSession, Turn
 from mandor.sdk.agent_client import TokenUsage
 from mandor.sdk.errors import ErrorCode
 from mandor.sdk.runner import ProcessIdentity
+from mandor.storage.events import SqlEventRepository
 from mandor.storage.tables import AgentSessionRow, AgentTurnRow
 
 
@@ -17,6 +18,10 @@ class SqlTurnRepository:
 
     async def save(self, turn: Turn) -> None:
         await self._session.merge(AgentTurnRow(**asdict(turn)))
+        if turn.process is None and turn.finished_at is None:
+            await SqlEventRepository(self._session).refresh_status(
+                turn.operation_id, turn.turn_id, ""
+            )
 
     async def of_operation(self, operation_id: str) -> Sequence[Turn]:
         return await self._find(AgentTurnRow.operation_id == operation_id)

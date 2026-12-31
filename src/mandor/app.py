@@ -180,7 +180,7 @@ class Container:
                     runner=runner,
                     rules=config.worktree_rules,
                 )
-                events = self._events(config, unit_of_work, self._actions(unit_of_work, found))
+                events = self._application(config, unit_of_work, found).events
                 worktrees = self._worktrees(config, unit_of_work, runner)
                 yield Worker(
                     leases,
@@ -189,6 +189,9 @@ class Container:
                     found.workflow_engines,
                     open_log(),
                     tidy=partial(worktrees.tidy, self.caller),
+                    status=events.send_status
+                    if any(p.status_comments for p in config.projects)
+                    else None,
                 )
 
     @asynccontextmanager
@@ -223,14 +226,26 @@ class Container:
         operations = OperationQueries(unit_of_work, runner, found.workflow_engines)
         parts = (unit_of_work, self.clock, self.ids)
         actions = self._actions(unit_of_work, found)
+        approvals = ApprovalService(unit_of_work, operations, self.clock, self.ids)
+        start = self._operation_start(config, unit_of_work)
+        control = OperationControl(*parts)
         return Application(
             actions=actions,
             agents=AgentService(*parts),
-            approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
-            events=self._events(config, unit_of_work, actions),
-            operation_control=OperationControl(*parts),
+            approvals=approvals,
+            events=EventService(
+                unit_of_work,
+                start,
+                actions,
+                _loader(config),
+                self.clock,
+                self.ids,
+                approvals,
+                control,
+            ),
+            operation_control=control,
             operation_publish=self._publish(unit_of_work, found),
-            operation_start=self._operation_start(config, unit_of_work),
+            operation_start=start,
             operations=operations,
             projects=ProjectService(*parts),
             resources=ResourceService(unit_of_work, found.resource_providers, self.clock, self.ids),
@@ -269,12 +284,6 @@ class Container:
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory
     ) -> OperationStart:
         return OperationStart(unit_of_work, _loader(config), self.clock, self.ids)
-
-    def _events(
-        self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, actions: ActionService
-    ) -> EventService:
-        start = self._operation_start(config, unit_of_work)
-        return EventService(unit_of_work, start, actions, _loader(config), self.clock, self.ids)
 
     @asynccontextmanager
     async def _database(

@@ -24,14 +24,20 @@ class OperationControl:
         """Cancel at once. A worker that runs the operation notices later and stops the agent."""
         async with self._unit_of_work() as uow:
             operation = await _find(uow, operation_id)
+            cancelled = await self.cancel_in(uow, operation, caller)
+            await uow.commit()
+            return cancelled
+
+    async def cancel_in(self, uow: UnitOfWork, operation: Operation, caller: Caller) -> Operation:
+        if operation.state is OperationState.AWAITING_APPROVAL:
             approval = await uow.approvals.latest(operation.operation_id)
-            if operation.state is OperationState.AWAITING_APPROVAL and approval:
+            if approval:
                 await uow.approvals.save(
                     settle(approval, ApprovalState.CANCELLED, self._clock.now())
                 )
-            return await self._change(
-                uow, operation, OperationState.CANCELLED, "cancel_operation", caller
-            )
+        return await self._change(
+            uow, operation, OperationState.CANCELLED, "cancel_operation", caller
+        )
 
     async def resume(self, operation_id: str, caller: Caller) -> Operation:
         """Queue a failed operation again, or ask again when its approval expired."""
@@ -71,7 +77,9 @@ class OperationControl:
                         reason=approval.reason,
                     )
                 )
-            return await self._change(uow, operation, to, "resume_operation", caller)
+            resumed = await self._change(uow, operation, to, "resume_operation", caller)
+            await uow.commit()
+            return resumed
 
     async def _change(
         self,
@@ -99,7 +107,6 @@ class OperationControl:
                 policy_decision="asked for by an operator",
             )
         )
-        await uow.commit()
         return change.operation
 
 

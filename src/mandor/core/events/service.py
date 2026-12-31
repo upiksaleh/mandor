@@ -4,12 +4,16 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 
 from mandor.core.actions.service import ActionService, Place
+from mandor.core.approvals.model import Approval, ApprovalState
+from mandor.core.approvals.service import ApprovalService
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.events.model import Event, EventOutcome, WorkItem
 from mandor.core.ids import IdGenerator, IdPrefix
+from mandor.core.operations.control import OperationControl
+from mandor.core.operations.model import Operation, OperationState
 from mandor.core.operations.start import OperationStart, StartOperation
 from mandor.core.projects.model import Project, RepositoryBinding
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
@@ -37,6 +41,8 @@ class EventService:
         definitions: DefinitionLoader,
         clock: Clock,
         ids: IdGenerator,
+        approvals: ApprovalService,
+        control: OperationControl,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._operation_start = operation_start
@@ -44,6 +50,8 @@ class EventService:
         self._definitions = definitions
         self._clock = clock
         self._ids = ids
+        self._approvals = approvals
+        self._control = control
 
     async def list(self) -> Sequence[ListedEvent]:
         """Return the newest events first."""
@@ -84,8 +92,12 @@ class EventService:
         else:
             refusal = _refusal(incoming, list(projects))
         if project and not refusal and not work_item:
-            work_item = await self._save_work_item(uow, project, source, incoming)
-            policy = f"{incoming.actor_ref} has a say in {incoming.repository_ref}"
+            if incoming.event_type != "github.issue_comment.created":
+                policy = f"{incoming.actor_ref} has a say in {incoming.repository_ref}"
+            elif _command(incoming) and _operator(source, incoming.actor_ref, project):
+                policy = f"{incoming.actor_ref} is a project operator"
+            if policy:
+                work_item = await self._save_work_item(uow, project, source, incoming)
         outcomes = (refusal,) if refusal else None if project and not incoming.closes else ()
         event = Event(
             event_id=self._ids.new(IdPrefix.EVENT),
@@ -138,14 +150,17 @@ class EventService:
         if event is None:
             return None
         project = next(found for found in projects if found.project_id == event.project_id)
-        definitions = await self._definitions()
-        outcomes = tuple(
-            [
-                await self._start(event, project.name, rule.name, rule.trigger)
-                for rule in definitions.workflows.values()
-                if rule.trigger and _is_met(rule.trigger, event)
-            ]
-        )
+        if event.event_type == "github.issue_comment.created":
+            outcomes = (await self._comment(event, project),)
+        else:
+            definitions = await self._definitions()
+            outcomes = tuple(
+                [
+                    await self._start(event, project, rule.name, rule.trigger)
+                    for rule in definitions.workflows.values()
+                    if rule.trigger and _is_met(rule.trigger, event)
+                ]
+            )
         for outcome in outcomes:
             if outcome.error is ErrorCode.RUN_LIMIT_REACHED:
                 await self._announce(event, project.name, outcome)
@@ -154,15 +169,184 @@ class EventService:
             await uow.commit()
         return replace(event, outcomes=outcomes)
 
+    async def _comment(self, event: Event, project: Project) -> EventOutcome:
+        """Apply the first `/mandor` line from an authorized GitHub comment."""
+        words = _command(event)
+        if not words:
+            return EventOutcome(reason="not a mandor command")
+        if not _operator(event.source, event.actor_ref, project):
+            return EventOutcome(
+                error=ErrorCode.PROJECT_ACCESS_DENIED, reason="not a project operator"
+            )
+        if not event.work_item_id:
+            return EventOutcome(
+                error=ErrorCode.RESOURCE_NOT_FOUND, reason="the work item is unknown"
+            )
+        caller = Caller(event.actor_ref, event.correlation_id)
+        name, arg = words[1], words[2].strip() if len(words) == 3 else ""
+        async with self._unit_of_work() as uow:
+            # The worker may have committed the command but died before settling the event.
+            command = {
+                "approve": "decide_approval",
+                "reject": "decide_approval",
+                "stop": "cancel_operation",
+                "retry": "resume_operation",
+            }.get(name, "start_operation")
+            for record in await uow.audit.of_request(event.correlation_id):
+                if record.command == command and record.operation_id and not record.error:
+                    return EventOutcome(operation_id=record.operation_id, reason=f"{name} accepted")
+            operations = await uow.operations.latest_for_work_item(event.work_item_id)
+        waiting = [op for op in operations if op.state is OperationState.AWAITING_APPROVAL]
+        try:
+            if name in {"approve", "reject", "revise"} and (name == "revise" or not arg):
+                if len(waiting) != 1:
+                    raise MandorError(
+                        ErrorCode.APPROVAL_NOT_FOUND,
+                        "there is no single pending approval for this work item",
+                    )
+                current = waiting[0]
+                approval = await self._displayed(current, event)
+                if name == "revise":
+                    operation = await self._revise_comment(event, current, arg, caller)
+                else:
+                    operation = await self._approvals.decide(
+                        approval.approval_id,
+                        name == "approve",
+                        caller,
+                        channel="github",
+                        evidence=approval.evidence,
+                    )
+            elif name in {"stop", "retry"} and not arg:
+                active = {
+                    OperationState.QUEUED,
+                    OperationState.RUNNING,
+                    OperationState.AWAITING_APPROVAL,
+                }
+                if name == "retry":
+                    active.add(OperationState.FAILED)
+                latest = next((op for op in operations if op.state in active), None)
+                if not latest:
+                    raise MandorError(ErrorCode.OPERATION_NOT_FOUND, "there is no active operation")
+                control = self._control.cancel if name == "stop" else self._control.resume
+                operation = await control(latest.operation_id, caller)
+            elif name == "review":
+                operation = await self._start_comment(event, project, "review-pr", caller, arg)
+            elif name == "run" and arg:
+                operation = await self._start_comment(event, project, arg, caller)
+            elif name == "merge":
+                raise MandorError(
+                    ErrorCode.PUBLISH_POLICY_BLOCKED, "merge queue is not available yet"
+                )
+            else:
+                raise MandorError(ErrorCode.EVENT_INVALID, "unknown command or invalid arguments")
+        except MandorError as error:
+            if project.status_comments and operations:
+                async with self._unit_of_work() as uow:
+                    await uow.events.refresh_status(
+                        (waiting or operations)[0].operation_id,
+                        event.event_id,
+                        f"{error.code}: {error.message}",
+                    )
+                    await uow.commit()
+            return EventOutcome(
+                error=error.code, reason=error.message, workflow=arg if name == "run" else None
+            )
+        return EventOutcome(operation_id=operation.operation_id, reason=f"{name} accepted")
+
+    async def _displayed(self, operation: Operation, event: Event) -> Approval:
+        async with self._unit_of_work() as uow:
+            approval = await uow.approvals.latest(operation.operation_id)
+        if (
+            not approval
+            or approval.state is not ApprovalState.PENDING
+            or not approval.displayed_at
+            or event.occurred_at <= approval.displayed_at
+        ):
+            raise MandorError(
+                ErrorCode.APPROVAL_REQUIRED,
+                "wait for the full approval in the status comment or use the CLI",
+            )
+        if approval.expires_at <= max(event.occurred_at, self._clock.now()):
+            raise MandorError(ErrorCode.APPROVAL_REQUIRED, "the approval has expired")
+        return approval
+
+    async def _revise_comment(
+        self, event: Event, operation: Operation, feedback: str, caller: Caller
+    ) -> Operation:
+        if not feedback:
+            raise MandorError(
+                ErrorCode.PROMPT_CONTEXT_INCOMPLETE, "`/mandor revise` needs feedback"
+            )
+        async with self._unit_of_work() as uow:
+            snapshot = await uow.snapshots.find(operation.operation_id)
+        if not snapshot:
+            raise MandorError(ErrorCode.PROMPT_CONTEXT_INCOMPLETE, "the operation has no snapshot")
+        values = {
+            key: val if isinstance(val, str) else json.dumps(val)
+            for key, val in snapshot.inputs.items()
+        }
+        return await self._operation_start.start(
+            StartOperation(
+                workflow=operation.workflow,
+                inputs={**values, "feedback": feedback},
+                idempotency_key=f"comment:{event.event_id}",
+                project=operation.project,
+                repository=operation.repository,
+                work_item_id=event.work_item_id,
+                replaces=operation,
+                outsider=event.outsider,
+            ),
+            caller,
+        )
+
+    async def _start_comment(
+        self, event: Event, project: Project, workflow: str, caller: Caller, profile: str = ""
+    ) -> Operation:
+        definitions = await self._definitions()
+        rule = definitions.workflow(workflow)
+        values_by_name = {
+            "pull_request": event.external_ref,
+            "title": event.payload.title,
+            "task": f"{event.payload.title}\n\n{event.payload.body}",
+            "mandor_prompt": (
+                f"Issue: {event.external_ref}\n\n{event.payload.title}\n\n{event.payload.body}"
+            ),
+            "issue": event.external_ref,
+            "body": event.payload.body,
+        }
+        values = {
+            field.name: values_by_name[field.name]
+            for field in definitions.prompts[rule.prompt].inputs
+            if field.name in values_by_name
+        }
+        if rule.trigger:
+            values = _inputs(rule.trigger, event)
+        if workflow == "review-pr" and profile:
+            if definitions.turn_profile(profile).output != "review":
+                raise MandorError(ErrorCode.PROMPT_CONTEXT_INCOMPLETE, "choose a reviewer profile")
+            values["profile"] = profile
+        return await self._operation_start.start(
+            StartOperation(
+                workflow=workflow,
+                inputs=values,
+                idempotency_key=f"comment:{event.event_id}",
+                project=project.name,
+                repository=event.repository,
+                work_item_id=event.work_item_id,
+                outsider=event.outsider,
+            ),
+            caller,
+        )
+
     async def _start(
-        self, event: Event, project: str, workflow: str, trigger: Trigger
+        self, event: Event, project: Project, workflow: str, trigger: Trigger
     ) -> EventOutcome:
         try:
             command = StartOperation(
                 workflow=workflow,
                 inputs=_inputs(trigger, event),
                 idempotency_key=f"{event.event_id}/{workflow}",
-                project=project,
+                project=project.name,
                 repository=event.repository,
                 work_item_id=event.work_item_id,
                 outsider=event.outsider,
@@ -172,6 +356,66 @@ class EventService:
         except MandorError as error:
             return EventOutcome(workflow=workflow, error=error.code, reason=error.message)
         return EventOutcome(workflow=workflow, operation_id=operation.operation_id)
+
+    async def send_status(self) -> None:
+        """Retry outstanding deliveries independently of running operations."""
+        async with self._unit_of_work() as uow:
+            pending = await uow.events.pending_status()
+        for event in pending:
+            with suppress(MandorError):
+                await self._send_status(event)
+
+    async def _send_status(self, event: Event) -> None:
+        async with self._unit_of_work() as uow:
+            operation = await uow.operations.find(event.delivery_id)
+            if not operation:
+                return
+            project = await uow.projects.find(operation.project)
+            if not project or not project.active or not project.status_comments:
+                return
+            approval = await uow.approvals.latest(operation.operation_id)
+            pull = await uow.actions.pull_request_of(operation.operation_id)
+            turns = await uow.turns.of_operation(operation.operation_id)
+        caller = Caller(operation.requester, operation.correlation_id)
+        lines = [
+            f"Mandor operation `{operation.operation_id}`",
+            f"State: **{operation.state}**",
+            f"Workflow: `{operation.workflow}`",
+        ]
+        if turns:
+            lines.append(f"Latest step: `{turns[-1].profile}`")
+        if pull:
+            lines.append(f"Pull request: {pull.url}")
+        if operation.failure:
+            lines.append(f"Failure: `{operation.failure.code}`")
+        if reason := event.details.get("status", {}).get("reason"):
+            lines += ["", "Command refused:", "", *("    " + line for line in reason.splitlines())]
+        review = None
+        if approval and approval.state is ApprovalState.PENDING:
+            review = await self._approvals.review(approval.approval_id, caller)
+            lines += [
+                "",
+                "Waiting for an operator. Reply `/mandor approve` or `/mandor reject`.",
+                f"Approval expires: {approval.expires_at.isoformat(timespec='seconds')}",
+                "",
+                *("    " + line for line in review.lines),
+            ]
+        body = "\n".join(lines)
+        if len(body) > 65_000:
+            body = body[:64_900] + "\n\nApproval too long for GitHub. Use the CLI to decide."
+            review = None
+        sent = await self._actions.status_comment(operation, event.external_ref, body, caller)
+        async with self._unit_of_work() as uow:
+            if review and not review.approval.displayed_at:
+                await uow.approvals.save(
+                    replace(
+                        review.approval,
+                        displayed_at=sent.updated_at or self._clock.now(),
+                        evidence=review.evidence,
+                    )
+                )
+            await uow.events.settle(event.event_id, ())
+            await uow.commit()
 
     async def _announce(self, event: Event, project: str, outcome: EventOutcome) -> None:
         """Say once where the event happened why nothing comes of it, or somebody waits for ever."""
@@ -230,6 +474,19 @@ class EventService:
         )
         await uow.work_items.save(item)
         return item
+
+
+def _command(event: IncomingEvent | Event) -> list[str]:
+    body = event.details.get("comment", {}).get("body", "")
+    words = body.partition("\n")[0].split(maxsplit=2)
+    return words if len(words) >= 2 and words[0] == "/mandor" else []
+
+
+def _operator(source: str, actor: str, project: Project) -> bool:
+    login = actor.removeprefix("github:").casefold()
+    return source == "github" and any(
+        login == op.removeprefix("github:").casefold() for op in project.operators
+    )
 
 
 def _bindings(

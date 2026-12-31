@@ -82,7 +82,7 @@ def diagnose(
             _check_worker(config.data_path),
             *_check_runner(config, runner),
             *_check_providers(providers),
-            *(result for host in code_hosts.values() for result in asyncio.run(host.check())),
+            *_check_code_hosts(config, code_hosts),
         )
     )
 
@@ -227,6 +227,17 @@ def _secret_files(settings: Any, folder: Path) -> Iterator[Path]:
         yield path
     for value in nested:
         yield from _secret_files(value, folder)
+
+
+def _check_code_hosts(config: LoadedConfig, hosts: Mapping[str, CodeHost]) -> Iterator[CheckResult]:
+    for name, host in hosts.items():
+        repositories = tuple(
+            repo.external_ref
+            for project in config.projects
+            for repo in project.repositories
+            if repo.provider == name
+        )
+        yield from asyncio.run(host.check(repositories))
 
 
 def _check_providers(providers: Mapping[str, ResourceProvider]) -> Iterator[CheckResult]:

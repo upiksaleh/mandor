@@ -3,14 +3,17 @@ from dataclasses import asdict, fields
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mandor.core.events.model import Event, EventOutcome, RepositoryReading, WorkItem
+from mandor.core.operations.model import OperationChange, OperationState
 from mandor.sdk.errors import ErrorCode
 from mandor.sdk.event_source import WorkItemContent
 from mandor.storage.tables import (
     EventCursorRow,
     OutboxEventRow,
+    ProjectRow,
     WorkItemReferenceRow,
     WorkItemRow,
 )
@@ -69,6 +72,60 @@ def _to_work_item(row: WorkItemRow) -> WorkItem:
     return WorkItem(**{field.name: getattr(row, field.name) for field in fields(WorkItem)})
 
 
+async def queue_status(session: AsyncSession, change: OperationChange) -> None:
+    """Keep one delivery per operation. A late response must not settle a newer state."""
+    op = change.operation
+    if not op.work_item_id or op.state in {
+        OperationState.REQUESTED,
+        OperationState.AUTHORIZED,
+        OperationState.PLANNED,
+    }:
+        return
+    project_id = await session.scalar(
+        select(ProjectRow.project_id).where(
+            ProjectRow.name == op.project, ProjectRow.status_comments
+        )
+    )
+    if not project_id:
+        return
+    # The issue and its pull request share a work item. Answer where this operation started.
+    ref = await session.scalar(
+        select(OutboxEventRow.external_ref).where(
+            OutboxEventRow.correlation_id == op.correlation_id,
+            OutboxEventRow.source == "github",
+            OutboxEventRow.work_item_id == op.work_item_id,
+        )
+    )
+    if not ref:
+        return
+    values: dict[str, Any] = dict(
+        event_id=f"status:{op.operation_id}:{op.revision}",
+        outcomes=None,
+        details={},
+        occurred_at=change.event.occurred_at,
+        received_at=change.event.occurred_at,
+    )
+    await session.execute(
+        insert(OutboxEventRow)
+        .values(
+            **values,
+            source="mandor",
+            event_type="operation.status",
+            delivery_id=op.operation_id,
+            project_id=project_id,
+            repository=op.repository,
+            work_item_id=op.work_item_id,
+            external_ref=ref,
+            actor_ref=op.requester,
+            correlation_id=op.correlation_id,
+            payload={"title": "", "body": "", "url": ""},
+            before=[],
+            after=[],
+        )
+        .on_conflict_do_update(index_elements=["source", "delivery_id"], set_=values)
+    )
+
+
 class SqlEventRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -87,6 +144,7 @@ class SqlEventRepository:
     async def latest(self, limit: int) -> Sequence[Event]:
         rows = await self._session.scalars(
             select(OutboxEventRow)
+            .where(OutboxEventRow.source != "mandor")
             .order_by(OutboxEventRow.received_at.desc(), OutboxEventRow.event_id)
             .limit(limit)
         )
@@ -95,11 +153,28 @@ class SqlEventRepository:
     async def oldest_waiting(self) -> Event | None:
         row = await self._session.scalar(
             select(OutboxEventRow)
-            .where(OutboxEventRow.outcomes.is_(None))
+            .where(OutboxEventRow.source != "mandor", OutboxEventRow.outcomes.is_(None))
             .order_by(OutboxEventRow.received_at, OutboxEventRow.event_id)
             .limit(1)
         )
         return _to_event(row) if row else None
+
+    async def pending_status(self) -> Sequence[Event]:
+        rows = await self._session.scalars(
+            select(OutboxEventRow).where(
+                OutboxEventRow.source == "mandor", OutboxEventRow.outcomes.is_(None)
+            )
+        )
+        return [_to_event(row) for row in rows]
+
+    async def refresh_status(self, operation_id: str, event_id: str, reason: str) -> None:
+        await self._session.execute(
+            update(OutboxEventRow)
+            .where(OutboxEventRow.source == "mandor", OutboxEventRow.delivery_id == operation_id)
+            .values(
+                event_id=f"status:{event_id}", outcomes=None, details={"status": {"reason": reason}}
+            )
+        )
 
     async def settle(self, event_id: str, outcomes: tuple[EventOutcome, ...]) -> None:
         await self._session.execute(

@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, cast
 
 import typer
 
@@ -9,7 +9,15 @@ from mandor.cli.start import read_file, read_standard_input
 from mandor.cli.terminal import plain
 from mandor.core.actions.model import ExternalAction
 from mandor.core.actions.service import Place
-from mandor.sdk.code_host import NewComment, NewIssue, NewItem, Review
+from mandor.core.turns.answers import read_answer
+from mandor.sdk.code_host import (
+    NewComment,
+    NewIssue,
+    NewItem,
+    Review,
+    ReviewComment,
+    ReviewSubmission,
+)
 from mandor.sdk.errors import ErrorCode
 
 github_app = typer.Typer(
@@ -26,7 +34,7 @@ BodyOption = Annotated[
 AsOption = Annotated[
     str | None,
     typer.Option(
-        "--as", help="Who does it: bot, user-bot, or user. Default: `act_as` in the configuration."
+        "--as", help="A bot name, bot, user-bot or user. Default: `act_as` in the configuration."
     ),
 ]
 ProjectOption = Annotated[
@@ -34,6 +42,9 @@ ProjectOption = Annotated[
 ]
 RepositoryOption = Annotated[
     str | None, typer.Option(help="Repository, when the project has several.")
+]
+ReviewersOption = Annotated[
+    str | None, typer.Option("--reviewers", help="People to ask, separated by commas.")
 ]
 
 
@@ -110,6 +121,7 @@ def pr(
         int | None, typer.Option(min=1, help="Issue that ends when this is merged.")
     ] = None,
     draft: Annotated[bool, typer.Option("--draft", help="Not ready for a review yet.")] = False,
+    reviewers: ReviewersOption = None,
     identity: AsOption = None,
     project: ProjectOption = None,
     repository: RepositoryOption = None,
@@ -132,7 +144,55 @@ def pr(
                 branch=branch,
                 closes=closes,
                 is_draft=draft,
+                reviewers=_reviewers(reviewers),
             )
+
+    typer.echo(asyncio.run(run()).url)
+
+
+@github_app.command("request-review")
+def request_review(
+    ctx: typer.Context,
+    number: Number,
+    reviewers: ReviewersOption,
+    identity: AsOption = None,
+    project: ProjectOption = None,
+    repository: RepositoryOption = None,
+) -> None:
+    """Ask people to review a pull request."""
+    names = _reviewers(reviewers)
+    if not names:
+        raise typer.BadParameter("give at least one reviewer")
+    place = _place(ctx, identity, project, repository)
+
+    async def run() -> None:
+        async with container_of(ctx).application() as application:
+            await application.actions.request_review(number, names, place, container_of(ctx).caller)
+
+    asyncio.run(run())
+
+
+@github_app.command("submit-review")
+def submit_review(
+    ctx: typer.Context,
+    number: Number,
+    identity: AsOption = None,
+    project: ProjectOption = None,
+    repository: RepositoryOption = None,
+) -> None:
+    """Submit a reviewer answer from standard input as Approve or Request changes."""
+    place = _place(ctx, identity, project, repository)
+    text = read_standard_input()
+
+    async def run() -> ExternalAction:
+        container = container_of(ctx)
+        schema = (await container.load_definitions()).schemas["review"]
+        raw, problems = read_answer(text, schema.content)
+        if problems:
+            raise typer.BadParameter("standard input must be review JSON")
+        review = _read_submission(cast(dict[str, Any], raw))
+        async with container.application() as application:
+            return await application.actions.submit_review(number, review, place, container.caller)
 
     typer.echo(asyncio.run(run()).url)
 
@@ -184,3 +244,22 @@ def _place(
 
 def _read(source: str) -> str:
     return read_standard_input() if source == "-" else read_file(Path(source))
+
+
+def _reviewers(value: str | None) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(name.strip() for name in (value or "").split(",") if name.strip()))
+
+
+def _read_submission(value: dict[str, Any]) -> ReviewSubmission:
+    return ReviewSubmission(
+        verdict=value["verdict"],
+        body=value["summary"],
+        comments=tuple(
+            ReviewComment(
+                path=found["file"],
+                line=found["line"],
+                body=f"[{found['severity']}] {found['text']}",
+            )
+            for found in value["findings"]
+        ),
+    )

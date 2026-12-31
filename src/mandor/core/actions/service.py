@@ -26,7 +26,10 @@ from mandor.sdk.code_host import (
     NewIssue,
     NewItem,
     NewPullRequest,
+    NewReview,
     Review,
+    ReviewRequest,
+    ReviewSubmission,
 )
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.runner import Runner
@@ -94,6 +97,7 @@ class ActionService:
         branch: str | None = None,
         closes: int | None = None,
         is_draft: bool = False,
+        reviewers: tuple[str, ...] = (),
     ) -> ExternalAction:
         """Open a pull request for a branch, or return the one that is open already.
 
@@ -133,7 +137,10 @@ class ActionService:
                     in_workflow=True,
                 )
 
-        return await self._create(item, target, place, caller, push)
+        action = await self._create(item, target, place, caller, push)
+        if reviewers:
+            await self.request_review(action.number or 0, reviewers, place, caller)
+        return action
 
     async def requested_changes(self, number: int, place: Place) -> Review:
         """Return what the newest review of a pull request asks for."""
@@ -146,6 +153,60 @@ class ActionService:
                 f"nobody with a say in {repository} asks for changes in pull request {number}",
             )
         return review
+
+    async def request_review(
+        self, number: int, reviewers: tuple[str, ...], place: Place, caller: Caller
+    ) -> None:
+        """Ask named people to review a pull request and record the request."""
+        await self.create(ReviewRequest(number=number, reviewers=reviewers), place, caller)
+
+    async def submit_review(
+        self, number: int, review: ReviewSubmission, place: Place, caller: Caller
+    ) -> ExternalAction:
+        return await self.create(NewReview(number=number, review=review), place, caller)
+
+    async def status_comment(
+        self,
+        operation: Operation,
+        external_ref: str,
+        body: str,
+        caller: Caller,
+    ) -> Created:
+        """Update the same comment even after the workflow has stopped running."""
+        place = Place(project=operation.project, repository=operation.repository)
+        target = replace(
+            await self._target(place), operation=operation, policy="project status comments enabled"
+        )
+        number = external_ref.rpartition("#")[2]
+        if not number.isdecimal():
+            raise MandorError(ErrorCode.RESOURCE_NOT_FOUND, "the work item has no GitHub number")
+        repo = target.repository
+        item = NewComment(number=int(number), body=body)
+        key = action_key(operation.operation_id, repo.repository_id, item)
+        request = CreateRequest(
+            repository_ref=repo.spec.external_ref, item=item, marker=key, identity=None
+        )
+        actor = await target.host.actor(request)
+        action = ExternalAction(
+            key=key,
+            operation_id=operation.operation_id,
+            actor=actor,
+            kind=kind_of(item),
+            repository_id=repo.repository_id,
+            started_at=self._clock.now(),
+        )
+        await self._store(action, "status comment", target, caller)
+        sending = target.host.status_comment(
+            repo.spec.external_ref, int(number), operation.operation_id, body, None
+        )
+        sent = await self._or_record(sending, action, "status comment", target, caller)
+        await self._store(
+            replace(action, state=ActionState.SUCCEEDED, number=sent.number, url=sent.url),
+            sent.url,
+            target,
+            caller,
+        )
+        return sent
 
     async def log_in(self, provider: str, show: Callable[[str, str], None], caller: Caller) -> str:
         """Let the operator allow mandor to act as them, and return who that is there."""
@@ -389,6 +450,8 @@ class ActionService:
 
 def _describe(item: NewItem) -> str:
     """Tell what is about to be made. A title or a text can hold anything, so leave them out."""
+    if isinstance(item, NewReview | ReviewRequest):
+        return f"{kind_of(item)} on pull request {item.number}"
     if isinstance(item, NewIssue):
         return "a new issue"
     if isinstance(item, NewComment):

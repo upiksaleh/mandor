@@ -637,3 +637,42 @@ def test_two_steps_at_once_do_not_share_a_session(site: Site) -> None:
     first, second = _sessions(site)
     assert (first[1], second[1]) == ("--session-id", "--session-id")
     assert first[2] != second[2]
+
+
+@pytest.mark.parametrize(("need", "approved"), [("all", False), ("any", True), ("2", False)])
+def test_review_counts_only_approvals_and_names_the_author(
+    site: Site, need: str, approved: bool
+) -> None:
+    for name in ("security", "tests"):
+        site.profile(
+            name, "client: command", "command: [own]", "output: review", f"instructions: {name}"
+        )
+    finding = {"file": "a.py", "line": 2, "text": "Check the user", "severity": "high"}
+    change = {"summary": "Check access.", "verdict": "request_changes", "findings": [finding]}
+    site.agent(
+        "own", f"print(json.dumps({change!r} if prompt.startswith('security') else {GOOD!r}))"
+    )
+    result = json.loads(site.run("review", "--by", "security,tests", "--need", need, stdin="Look"))
+    assert result["verdict"] == ("approve" if approved else "request_changes")
+    assert result["findings"] == [{**finding, "text": "[security] Check the user"}]
+    assert len(site.turns()) == 2
+
+
+def test_a_failed_reviewer_does_not_count_as_approval(site: Site) -> None:
+    site.profile("one", "client: command", "command: [own]", "output: review")
+    site.profile("two", "client: command", "command: [absent]", "output: review")
+    site.agent("own", f"print(json.dumps({GOOD!r}))")
+    result = json.loads(site.run("review", "--by", "one,two", "--need", "all", stdin="Look"))
+    assert result["verdict"] == "request_changes"
+    assert "reviewer failed: two" in result["summary"]
+
+
+def test_a_reviewer_cannot_rewrite_even_an_untracked_file(site: Site) -> None:
+    site.profile("one", "client: command", "command: [own]", "output: review")
+    (site.worktree / "result").write_text("original")
+    site.agent(
+        "own", f"pathlib.Path('result').write_text('different'); print(json.dumps({GOOD!r}))"
+    )
+    result = site.invoke("review", "--by", "one", "--need", "all", stdin="Look")
+    assert result.exit_code == 1
+    assert "reviewer changed the worktree: result" in result.stderr

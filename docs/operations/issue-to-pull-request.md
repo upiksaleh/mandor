@@ -202,6 +202,8 @@ With the identity `user-bot`, GitHub shows you as the author and marks what the 
 
 mandor keeps the login in the folder of the database, where only you can read it, and renews it by itself. After six months without use you have to log in again. `mandor github logout` forgets it. To take the permission back altogether, [revoke it on GitHub](https://docs.github.com/en/apps/using-github-apps/reviewing-and-revoking-authorization-of-github-apps).
 
+To approve plans in comments, request reviews and fix failing checks, see [Work from GitHub](work-from-github.md).
+
 ## Change the workflow
 
 The steps are in `.specify/workflows/issue-to-pr/workflow.yml` and `.specify/workflows/revise-pr/workflow.yml`, and [the rules for every workflow](multi-step-workflows.md#write-your-own-workflow) apply. The steps ask their agents with [`mandor agent run`](multi-step-workflows.md#ask-an-agent-in-a-step). These commands act on GitHub in a `shell` step:

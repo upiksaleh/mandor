@@ -154,4 +154,6 @@ def _project(name: str, entry: ProjectEntry, base: Path) -> ProjectDeclaration:
             Membership(agent=agent, role=membership.role)
             for agent, membership in sorted(entry.agents.items())
         ),
+        operators=tuple(entry.operators),
+        status_comments=entry.status_comments,
     )

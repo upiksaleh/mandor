@@ -24,7 +24,7 @@ class Identities:
     def __init__(self, context: PluginContext, settings: GitHubSettings | None) -> None:
         self._context = context
         self._settings = settings
-        self._bots: dict[tuple[tuple[str, str], ...], GitHubApi] = {}
+        self._bots: dict[tuple[str, tuple[tuple[str, str], ...]], GitHubApi] = {}
         """Kept by their permissions, because they renew their tokens by themselves."""
 
     async def sign_in(
@@ -34,10 +34,10 @@ class Identities:
         # Imported here, because this alone takes longer than most commands.
         from mandor.plugins.github.api import GitHubApi
 
-        if identity == "bot":
-            key = tuple(permissions.items())
+        if identity == "bot" or (self._settings and identity in self._settings.bots):
+            key = (identity, tuple(permissions.items()))
             if key not in self._bots:
-                client_id, credential_ref = self._app()
+                client_id, credential_ref = self._app(identity)
                 credential = self._context.secret(credential_ref)
                 advice = f"check credential_ref and client_id under {SETTINGS}"
                 self._bots[key] = GitHubApi(credential, client_id, permissions, advice)
@@ -68,8 +68,13 @@ class Identities:
             raise no_actor(f"user-bot needs a GitHub App; set client_id under {SETTINGS}")
         return UserLogin(self._context.data_path, client_id)
 
-    def _app(self) -> tuple[str | None, str]:
-        if self._settings is None or self._settings.credential_ref is None:
+    def _app(self, identity: str = "bot") -> tuple[str | None, str]:
+        if self._settings is None:
+            raise no_actor(f"mandor cannot sign in to GitHub; set credential_ref under {SETTINGS}")
+        if identity in self._settings.bots:
+            bot = self._settings.bots[identity]
+            return bot.client_id, bot.credential_ref
+        if self._settings.credential_ref is None:
             raise no_actor(f"mandor cannot sign in to GitHub; set credential_ref under {SETTINGS}")
         return self._settings.client_id, self._settings.credential_ref
 

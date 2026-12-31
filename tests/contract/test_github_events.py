@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 from fake_github import CLIENT_ID, Access, FakeGitHub, example
 
-from mandor.plugins.github.events import CHANGES_REQUESTED, LABELED, GitHubEvents
+from mandor.plugins.github.events import (
+    CHANGES_REQUESTED,
+    COMMENTED,
+    LABELED,
+    PULL_REQUEST_LABELED,
+    GitHubEvents,
+)
 from mandor.plugins.github.webhooks import SECRET
 from mandor.sdk import (
     CheckStatus,
@@ -90,6 +96,39 @@ def test_issue_without_a_description_has_an_empty_body() -> None:
     event = _receive(_changed(issue__body=None))
     assert event is not None
     assert event.payload.body == ""
+
+
+def test_comment_becomes_an_event_with_its_first_command_line() -> None:
+    payload = json.loads(PAYLOAD)
+    comment = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "github" / "issue-comment.json").read_bytes()
+    )
+    payload.update(action="created", comment=comment, sender=comment["user"])
+    event = _receive(json.dumps(payload).encode(), "issue_comment")
+    assert event is not None
+    assert event.event_type == COMMENTED
+    assert event.external_ref == "Owner/app#12"
+    assert event.details == {"comment": {"body": "Me too"}}
+
+
+@pytest.mark.parametrize("action", ["edited", "deleted"])
+def test_edited_or_deleted_comments_do_not_become_commands(action: str) -> None:
+    payload = json.loads(PAYLOAD)
+    comment = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "github" / "issue-comment.json").read_bytes()
+    )
+    payload.update(action=action, comment=comment, sender=comment["user"])
+    assert _receive(json.dumps(payload).encode(), "issue_comment") is None
+
+
+def test_comments_by_bots_are_ignored() -> None:
+    payload = json.loads(PAYLOAD)
+    comment = json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "github" / "issue-comment.json").read_bytes()
+    )
+    comment["user"]["type"] = "Bot"
+    payload.update(action="created", comment=comment, sender=comment["user"])
+    assert _receive(json.dumps(payload).encode(), "issue_comment") is None
 
 
 @pytest.mark.parametrize(
@@ -269,7 +308,8 @@ def test_history_of_a_repository_that_is_new_to_mandor_is_none_of_its_business(
     assert reader.ask().events == ()
     # An update of something else does not bring it back either.
     github.label("owner/app", 2, "bug")
-    assert reader.ask().events == ()
+    [event] = reader.ask().events
+    assert event.event_type == PULL_REQUEST_LABELED
 
 
 def test_label_is_found_once(github: FakeGitHub, reader: _Reader) -> None:
@@ -361,7 +401,7 @@ def test_review_of_an_outsider_and_of_a_fork_can_be_told_apart(
     assert (forked.actor_is_trusted, forked.is_from_fork) == (True, True)
     assert vanished.is_from_fork
     # Nothing comes of them, so GitHub is not asked for the details.
-    assert not [path for path in _paths(github) if path.endswith("/comments")]
+    assert not [path for path in _paths(github) if "/pulls/" in path and path.endswith("/comments")]
 
 
 def test_whoever_approves_has_nothing_left_to_ask_for(github: FakeGitHub, reader: _Reader) -> None:
@@ -422,6 +462,59 @@ def test_label_on_a_pull_request_is_something_else(github: FakeGitHub, reader: _
     github.add_pull("owner/app", "feat/1-add")
     reader.ask()
     github.label("owner/app", 1, "ready-dev")
+    [event] = reader.new()
+    assert (event.event_type, event.external_ref) == (PULL_REQUEST_LABELED, "owner/app#1")
+
+
+def test_failed_checks_are_one_event_with_both_jobs(github: FakeGitHub, reader: _Reader) -> None:
+    pull = github.add_pull("owner/app", "feat/1-add", by="octoapp[bot]")
+    reader.ask()
+    sha = pull["head"]["sha"]
+    pull["updated_at"] = github.next_second()
+    github.permissions.update(checks="read", actions="read")
+    github.check_runs["owner/app", sha] = [
+        {
+            "name": "lint",
+            "status": "completed",
+            "conclusion": "failure",
+            "html_url": "https://ci/lint",
+        },
+        {
+            "name": "tests",
+            "status": "completed",
+            "conclusion": "failure",
+            "html_url": "https://ci/tests",
+        },
+    ]
+    [event] = reader.new()
+    assert event.event_type == "github.checks.failed"
+    assert "lint" in event.details["checks"]["summary"]
+    assert "tests" in event.details["checks"]["summary"]
+
+
+def test_checks_of_a_person_pull_request_are_ignored(github: FakeGitHub, reader: _Reader) -> None:
+    github.permissions.update(checks="read", actions="read")
+    pull = github.add_pull("owner/app", "feat/1-add", by="ada")
+    reader.ask()
+    pull["updated_at"] = github.next_second()
+    github.check_runs["owner/app", pull["head"]["sha"]] = [
+        {"name": "tests", "status": "completed", "conclusion": "failure"}
+    ]
+    assert reader.new() == []
+
+
+def test_a_replaced_commit_does_not_report_the_old_failed_check(
+    github: FakeGitHub, reader: _Reader
+) -> None:
+    github.permissions.update(checks="read", actions="read")
+    pull = github.add_pull("owner/app", "feat/1-add", by="octoapp[bot]")
+    reader.ask()
+    old = pull["head"]["sha"]
+    pull["head"]["sha"] = "new-sha"
+    pull["updated_at"] = github.next_second()
+    github.check_runs["owner/app", old] = [
+        {"name": "tests", "status": "completed", "conclusion": "failure"}
+    ]
     assert reader.new() == []
 
 
@@ -561,9 +654,15 @@ def test_app_that_may_not_read_says_what_it_needs_and_works_once_it_may(
         reader.ask()
     assert caught.value.code is ErrorCode.ACTOR_NOT_AVAILABLE
     github.permissions["pull_requests"] = "write"
+    github.permissions.update(checks="read", actions="read")
     assert reader.ask().events == ()
     levels = [r.body["permissions"] for r in github.requests if r.path.endswith("/access_tokens")]
-    assert levels[-1] == {"issues": "read", "pull_requests": "read"}
+    assert levels[-1] == {
+        "issues": "read",
+        "pull_requests": "read",
+        "checks": "read",
+        "actions": "read",
+    }
 
 
 def test_corrected_key_works_without_a_new_start(
@@ -611,3 +710,56 @@ def test_wrong_setting_is_named(settings: dict[str, object], problem: str) -> No
     with pytest.raises(MandorError) as caught:
         GitHubEvents(context)
     assert f"plugins.settings.github.{problem}" in caught.value.message
+
+
+def test_poll_ignores_old_edited_and_bot_comments_and_resolves_the_pr_branch(
+    github: FakeGitHub, reader: _Reader
+) -> None:
+    github.add_pull("owner/app", "fix/1", by="ada")
+    github.comment("owner/app", 1, "ada", "/mandor stop")
+    assert reader.ask().events == ()
+    edited = github.comment("owner/app", 1, "ada", "/mandor approve")
+    edited["updated_at"] = github.next_second()
+    github.comment("owner/app", 1, "octoapp[bot]", "/mandor approve")
+    github.comment("owner/app", 1, "ada", "/mandor review")
+    [event] = reader.new()
+    assert event.details["comment"]["body"] == "/mandor review"
+    assert event.branch == "fix/1"
+    assert reader.new() == []
+
+
+def test_only_the_installed_bot_can_trigger_fixes_and_every_check_must_finish(
+    github: FakeGitHub, reader: _Reader
+) -> None:
+    github.permissions.update(checks="read", actions="read")
+    pull = github.add_pull("owner/app", "fix/1", by="octoapp[bot]")
+    other = github.add_pull("owner/app", "fix/2", by="other[bot]")
+    other["head"]["sha"] = "different"
+    reader.ask()
+    sha = pull["head"]["sha"]
+    failed = {
+        "name": "unit",
+        "status": "completed",
+        "conclusion": "failure",
+        "html_url": "https://github.com/owner/app/actions/runs/12/job/42",
+    }
+    github.check_runs["owner/app", "different"] = [failed]
+    pending = {"name": "last", "status": "in_progress"}
+    github.check_runs["owner/app", sha] = [
+        failed,
+        *[{"name": str(n), "status": "completed", "conclusion": "success"} for n in range(99)],
+        pending,
+    ]
+    assert reader.new() == []
+    github.answer("GET", "/repos/owner/app/actions/jobs/42/logs", 302, Location=github.url + "log")
+    # The tail must come from the stream, beyond what can arrive with the headers.
+    github.answer("GET", "/log", 200, "x" * 1_000_000 + "\x00expected\x1b green")
+    pending.update(status="completed", conclusion="success")
+    [event] = reader.new()
+    summary = event.details["checks"]["summary"]
+    assert "unit: https://github.com/" in summary
+    assert len(summary) <= 20000
+    assert summary.endswith("expected green")
+    assert reader.new() == []
+    failed.update(conclusion="success")
+    assert reader.new() == []

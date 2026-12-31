@@ -6,13 +6,15 @@ from enum import StrEnum
 from typing import Protocol
 
 from mandor.core.ids import ENTROPY_BYTES, IdPrefix, format_id
-from mandor.sdk.code_host import NewComment, NewIssue, NewItem
+from mandor.sdk.code_host import NewComment, NewIssue, NewItem, NewReview, ReviewRequest
 
 
 class ActionKind(StrEnum):
     ISSUE = "issue"
     COMMENT = "comment"
     PULL_REQUEST = "pull_request"
+    REVIEW = "review"
+    REVIEW_REQUEST = "review_request"
 
 
 class ActionState(StrEnum):
@@ -41,6 +43,10 @@ class ExternalAction:
 
 
 def kind_of(item: NewItem) -> ActionKind:
+    if isinstance(item, ReviewRequest):
+        return ActionKind.REVIEW_REQUEST
+    if isinstance(item, NewReview):
+        return ActionKind.REVIEW
     if isinstance(item, NewIssue):
         return ActionKind.ISSUE
     return ActionKind.COMMENT if isinstance(item, NewComment) else ActionKind.PULL_REQUEST

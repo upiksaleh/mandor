@@ -81,6 +81,8 @@ class AgentEntry(Section):
 class ProjectEntry(Section):
     repositories: dict[Text, RepositoryEntry] = {}
     agents: dict[Text, AgentEntry] = {}
+    operators: tuple[Text, ...] = ()
+    status_comments: bool = False
 
 
 class PluginsEntry(Section):

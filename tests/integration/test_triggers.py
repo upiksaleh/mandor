@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +98,7 @@ def _dispatch(config_file: Path) -> list[Event]:
         async with Container(config_file).application() as application:
             while event := await application.events.dispatch():
                 handled.append(event)
+            await application.events.send_status()
         return handled
 
     return asyncio.run(run())
@@ -293,6 +294,30 @@ def answering(revising: Path, github: Any, monkeypatch: pytest.MonkeyPatch) -> P
     for _ in range(14):
         github.add_issue("owner/app", Access("ada"))
     return revising
+
+
+@pytest.fixture
+def status_answering(answering: Path) -> Path:
+    text = answering.read_text()
+    answering.write_text(text.replace("  example:\n", "  example:\n    status_comments: true\n"))
+    return answering
+
+
+def test_status_comment_is_one_idempotent_comment_per_operation(
+    status_answering: Path, github: Any
+) -> None:
+    [outcome] = _outcomes(status_answering, *_reviews(1, 1))
+    assert outcome.operation_id
+    [comment] = github.comments["owner/app", 13]
+    assert f"Mandor operation `{outcome.operation_id}`" in comment["body"]
+    assert "State: **queued**" in comment["body"]
+    assert len(github.comments["owner/app", 13]) == 1
+
+
+def test_status_comments_can_be_disabled_per_project(answering: Path, github: Any) -> None:
+    [outcome] = _outcomes(answering, *_reviews(1, 1))
+    assert outcome.operation_id
+    assert github.comments.get(("owner/app", 13), []) == []
 
 
 def test_reviews_do_not_go_round_in_circles(answering: Path, github: Any) -> None:
@@ -528,3 +553,200 @@ def test_events_do_not_wait_for_a_running_agent(ready: Path, worker: subprocess.
     handled = [entry for entry in entries if entry["event"] == "event_dispatched"]
     assert [entry["operations"] for entry in handled] == [[running], [waiting]]
     assert "Export" not in log
+
+
+@pytest.fixture
+def operated(status_answering: Path) -> Path:
+    text = status_answering.read_text()
+    status_answering.write_text(
+        text.replace("  example:\n", '  example:\n    operators: ["github:Ada"]\n')
+    )
+    return status_answering
+
+
+def _comment(number: int, line: str, by: str = "ada", **fields: Any) -> IncomingEvent:
+    return replace(
+        LABELED,
+        event_type="github.issue_comment.created",
+        actor_ref=f"github:{by}",
+        delivery_id=f"comment:{number}",
+        details={"comment": {"body": line}},
+        before=LABELED.after,
+        **{"occurred_at": datetime.now(UTC) + timedelta(minutes=1), **fields},
+    )
+
+
+def test_only_a_new_command_by_an_operator_can_decide_the_displayed_approval(
+    operated: Path, github: Any
+) -> None:
+    [first] = _outcomes(operated, OUTSIDER)
+    [second] = _outcomes(
+        operated, replace(OUTSIDER, delivery_id="other", external_ref="owner/app#13")
+    )
+    [comment] = github.comments["owner/app", 12]
+    original = comment["body"]
+    assert WHY in original and "command:" in original and "prompt:" in original
+    _receive(
+        operated,
+        _comment(1, "/mandor approve", "stranger"),
+        _comment(2, "> /mandor approve"),
+        _comment(3, "hello\n/mandor approve"),
+    )
+    ignored = _dispatch(operated)
+    assert all(event.work_item_id is None for event in ignored)
+    assert comment["body"] == original
+    [early] = _outcomes(operated, _comment(4, "/mandor approve", occurred_at=LABELED.occurred_at))
+    assert early.error is ErrorCode.APPROVAL_REQUIRED
+    assert "Command refused" in comment["body"]
+    assert _stored(operated, first.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+    [decision] = _outcomes(operated, _comment(5, "/mandor approve"))
+    assert decision.operation_id == first.operation_id
+    assert _stored(operated, first.operation_id)[0].state is OperationState.QUEUED
+    assert _stored(operated, second.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+    assert "**queued**" in comment["body"]
+    assert first.operation_id
+    audit = _run(operated, "audit", "show", first.operation_id)
+    assert "decide_approval approved, requested by github:ada" in audit
+    assert "decided by an operator on github" in audit
+    [denied] = _outcomes(operated, _comment(6, "/mandor reject", external_ref="owner/app#13"))
+    assert _stored(operated, denied.operation_id)[0].state is OperationState.CANCELLED
+
+
+def test_an_undelivered_or_truncated_prompt_cannot_be_approved(operated: Path, github: Any) -> None:
+    route = "/repos/owner/app/issues/12/comments"
+    github.answer("POST", route, 403)
+    [start] = _outcomes(operated, OUTSIDER)
+    assert not github.comments
+    [refused] = _outcomes(operated, _comment(1, "/mandor approve"))
+    assert refused.error is ErrorCode.APPROVAL_REQUIRED
+    assert _stored(operated, start.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+    del github.answers["POST", route]
+    github.lost.append(("POST", route))
+    _dispatch(operated)
+    _dispatch(operated)
+    [shown] = github.comments["owner/app", 12]
+    assert "Waiting for an operator" in shown["body"]
+    long = replace(
+        OUTSIDER,
+        delivery_id="long",
+        external_ref="owner/app#14",
+        payload=replace(OUTSIDER.payload, body="x" * 66000),
+    )
+    _outcomes(operated, long)
+    [shown] = github.comments["owner/app", 14]
+    assert "Use the CLI" in shown["body"]
+    [refused] = _outcomes(operated, _comment(2, "/mandor approve", external_ref="owner/app#14"))
+    assert refused.error is ErrorCode.APPROVAL_REQUIRED
+
+
+def test_a_revision_preserves_the_original_until_the_replacement_is_valid(operated: Path) -> None:
+    [start] = _outcomes(operated, OUTSIDER)
+    [refused] = _outcomes(operated, _comment(1, "/mandor revise don't change the API"))
+    assert refused.error is ErrorCode.PROMPT_CONTEXT_INCOMPLETE
+    assert _stored(operated, start.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+    prompt = operated.parent / ".mandor" / "prompts" / "implement.md"
+    prompt.write_text(
+        prompt.read_text().replace(
+            "input:\n", "input:\n  feedback: {type: string, required: false}\n"
+        )
+        + "{{ input.feedback }}\n"
+    )
+    [accepted] = _outcomes(operated, _comment(2, "/mandor revise don't change the API"))
+    old, original = _stored(operated, start.operation_id)
+    new, revised = _stored(operated, accepted.operation_id)
+    assert old.state is OperationState.CANCELLED
+    assert new.state is OperationState.AWAITING_APPROVAL
+    assert old.work_item_id == new.work_item_id
+    assert revised.inputs == {**original.inputs, "feedback": "don't change the API"}
+
+
+def test_comment_run_is_deduplicated_and_preserves_outsider_approval(operated: Path) -> None:
+    command = _comment(
+        1, "/mandor run implement", author_is_trusted=False, author_ref="github:guest"
+    )
+    [outcome] = _outcomes(operated, command)
+    assert _stored(operated, outcome.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+
+    async def replay() -> None:
+        async with Container(operated).application() as application:
+            assert await application.events.receive("github", command, "again") is None
+
+    asyncio.run(replay())
+    assert len(_operations(operated)) == 1
+    [stopped] = _outcomes(operated, _comment(2, "/mandor stop"))
+    assert _stored(operated, stopped.operation_id)[0].state is OperationState.CANCELLED
+    [review] = _outcomes(
+        operated,
+        _comment(3, "/mandor review reviewer", external_ref="owner/app#14", branch="fix/14"),
+    )
+    assert _stored(operated, review.operation_id)[1].inputs["profile"] == "reviewer"
+
+
+def test_a_stop_replayed_after_a_crash_only_cancels_one_operation(
+    operated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def die(repository: SqlEventRepository, *arguments: object) -> None:
+        raise RuntimeError("killed")
+
+    [first] = _outcomes(operated)
+    [second] = _outcomes(operated, _comment(1, "/mandor run implement"))
+    _receive(operated, _comment(2, "/mandor stop"))
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlEventRepository, "settle", die)
+        with pytest.raises(RuntimeError, match="killed"):
+            _dispatch(operated)
+    [event] = _dispatch(operated)
+    assert event.outcomes and event.outcomes[0].operation_id == second.operation_id
+    assert _stored(operated, second.operation_id)[0].state is OperationState.CANCELLED
+    assert _stored(operated, first.operation_id)[0].state is OperationState.QUEUED
+
+
+def test_retry_after_expiry_cannot_skip_approval_and_all_attempts_count(operated: Path) -> None:
+    rule = _workflow(operated)
+    rule.write_text(rule.read_text() + "max_runs: 2\n")
+    [start] = _outcomes(operated, OUTSIDER)
+
+    class Later:
+        def now(self) -> datetime:
+            return datetime.now(UTC) + timedelta(days=8)
+
+    async def expire() -> None:
+        container = Container(operated)
+        container.clock = Later()
+        async with container.application() as application:
+            await application.events.receive("github", _comment(1, "/mandor approve"), "expired")
+            event = await application.events.dispatch()
+            assert (
+                event and event.outcomes and event.outcomes[0].error is ErrorCode.APPROVAL_REQUIRED
+            )
+        async with container.worker() as worker:
+            assert await worker._leases.claim() is None
+
+    asyncio.run(expire())
+    assert _stored(operated, start.operation_id)[0].state is OperationState.FAILED
+    [other] = _outcomes(operated, _comment(2, "/mandor run implement"))
+    [cancelled] = _outcomes(operated, _comment(3, "/mandor stop"))
+    assert cancelled.operation_id == other.operation_id
+    [limit] = _outcomes(operated, _comment(4, "/mandor run implement"))
+    assert limit.error is ErrorCode.RUN_LIMIT_REACHED
+    [retry] = _outcomes(operated, _comment(5, "/mandor retry"))
+    assert retry.operation_id == start.operation_id
+    assert _stored(operated, retry.operation_id)[0].state is OperationState.AWAITING_APPROVAL
+
+
+def test_migration_keeps_existing_approvals_private(
+    ready: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
+    [start] = _outcomes(ready, OUTSIDER)
+    migrate_down(load_config(ready).database_path, "0016")
+    _run(ready, "db", "migrate")
+
+    async def read() -> None:
+        async with Container(ready).application() as application:
+            [pending] = await application.approvals.pending()
+            assert pending.operation.operation_id == start.operation_id
+            assert pending.approval.displayed_at is None
+
+    asyncio.run(read())
+    [refused] = _outcomes(ready, _comment(1, "/mandor approve"))
+    assert refused.error is ErrorCode.PROJECT_ACCESS_DENIED

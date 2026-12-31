@@ -4,8 +4,16 @@
 
 The first version. The [quick start](docs/operations/quick-start.md) shows how to use it.
 
+### Upgrade notes
+
+- Run `mandor db migrate` before starting this version. Existing projects have comment commands and status comments turned off. See [Work from GitHub](docs/operations/work-from-github.md) to enable them and update your workflow examples.
+- Plugins that implement `CodeHost` need to accept repository references in `check` and support `status_comment`, `NewReview` and `ReviewRequest`.
+
 ### Added
 
+- Operators can approve, revise, reject, start, stop and retry work in GitHub comments. The bot can keep one status comment up to date for each operation.
+- `mandor review` combines several reviewers. The `review-pr` workflow can submit the result through a separate GitHub App. Use `mandor github request-review` or `pr --reviewers` to ask people too.
+- With GitHub polling, `fix-ci` can fix failing checks and publish a reviewed change on the pull request branch.
 - `mandor init` writes a configuration, `mandor.yaml`, and examples of workflows, prompts, and agent profiles in `.mandor/`. `mandor config validate` checks them, and `mandor doctor` checks the whole installation and says how to correct what is wrong.
 - `mandor.yaml` names your projects, their repositories, and the role each agent has there. `mandor project` and `mandor agent` show and manage them.
 - `mandor workflow run` gives a task to an agent and stores it as an operation, with a snapshot of its prompt. `mandor worker run` runs the operations one at a time, each in a git worktree. A repository can have a `setup` command that prepares each new worktree.

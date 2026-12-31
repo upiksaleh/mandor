@@ -137,6 +137,7 @@ class FakeGitHub:
         """Issues and pull requests by repository. They share their numbers."""
         self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
         self.reviews: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.check_runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.events: dict[str, list[dict[str, Any]]] = {}
         """What happened to the issues of a repository, oldest first."""
         self._time = datetime.now(UTC).replace(microsecond=0)
@@ -215,6 +216,11 @@ class FakeGitHub:
         issue.pop("pull_request", None)
         self.items[repository].append(issue)
         return issue
+
+    def comment(self, repository: str, number: int, by: str, body: str) -> dict[str, Any]:
+        return self._add(
+            repository, "issues", [str(number), "comments"], {"body": body}, Access(by)
+        )
 
     def label(self, repository: str, number: int, name: str, by: str = "maintainer") -> None:
         """Add a label to an issue or a pull request the way somebody would on the website."""
@@ -387,8 +393,8 @@ class FakeGitHub:
     ) -> tuple[int, Any]:
         match method, parts:
             case "GET", ["app"]:
-                self._require_app(authorization)
-                return 200, example("app")
+                slug = self._require_app(authorization)
+                return 200, {**example("app"), "slug": slug}
             case "GET", ["user"]:
                 return 200, _account(self._access(authorization).login)
             case "GET", ["users", login]:
@@ -410,11 +416,43 @@ class FakeGitHub:
                     raise _refuse(404, "Not Found")
                 return 200, example("installation")
             case "POST", ["app", "installations", _, "access_tokens"]:
-                self._require_app(authorization)
-                return 201, self._new_token(body)
+                return 201, self._new_token(body, self._require_app(authorization))
             case "GET", ["repos", owner, name]:
                 self._require_access(authorization, f"{owner}/{name}")
                 return 200, {"id": 1296269, "full_name": f"{owner}/{name}"}
+            case "GET", ["repos", owner, name, "issues", number] if number.isdecimal():
+                repository = f"{owner}/{name}"
+                self._require_access(authorization, repository, "issues", "read")
+                items = self.items.get(repository, [])
+                if not 1 <= int(number) <= len(items):
+                    raise _refuse(404, "Not Found")
+                return 200, _as_issue(items[int(number) - 1])
+            case "GET", ["repos", owner, name, "pulls", number] if number.isdecimal():
+                repository = f"{owner}/{name}"
+                self._require_access(authorization, repository, "pull_requests", "read")
+                items = self.items.get(repository, [])
+                if int(number) > len(items) or "head" not in items[int(number) - 1]:
+                    raise _refuse(404, "Not Found")
+                return 200, items[int(number) - 1]
+            case "GET", ["repos", owner, name, "commits", sha, "check-runs"]:
+                repository = f"{owner}/{name}"
+                self._require_access(authorization, repository, "checks", "read")
+                runs = self.check_runs.get((repository, sha), [])
+                size = int(query.get("per_page", 30))
+                start = (int(query.get("page", 1)) - 1) * size
+                return 200, {"total_count": len(runs), "check_runs": runs[start : start + size]}
+            case "PATCH", ["repos", owner, name, "issues", "comments", comment_id]:
+                repository = f"{owner}/{name}"
+                self._require_access(authorization, repository, "issues", "write")
+                for comments in self.comments.values():
+                    for comment in comments:
+                        if str(comment["id"]) == comment_id:
+                            comment.update(
+                                body=body.get("body", comment["body"]),
+                                updated_at=self.next_second(),
+                            )
+                            return 200, comment
+                raise _refuse(404, "Not Found")
             case _, ["repos", owner, name, "labels", *label] if len(label) < 2:
                 repository = f"{owner}/{name}"
                 level = "read" if method == "GET" else "write"
@@ -438,7 +476,7 @@ class FakeGitHub:
         self, repository: str, kind: str, rest: list[str], body: Any, access: Access
     ) -> dict[str, Any]:
         items = self.items.setdefault(repository, [])
-        if len(body["body"] or "") > 65536:
+        if len(body.get("body", "") or "") > 65536:
             raise _refuse(422, "Validation Failed", {"message": "body is too long"})
         match kind, rest:
             case "issues", []:
@@ -450,6 +488,7 @@ class FakeGitHub:
                     **example("issue-comment"),
                     "id": (id := next(self._ids)),
                     "html_url": f"{place}#issuecomment-{id}",
+                    "issue_url": f"https://api.github.com/repos/{repository}/issues/{number}",
                     "created_at": (at := self.next_second()),
                     "updated_at": at,
                     **access.signature,
@@ -459,8 +498,40 @@ class FakeGitHub:
                 return comment
             case "pulls", []:
                 return self._add_pull(repository, body, access)
+            case "pulls", [number, "requested_reviewers"] if int(number) <= len(items):
+                reviewers = body.get("reviewers", [])
+                pull = items[int(number) - 1]
+                pull["requested_reviewers"] = [_account(login) for login in reviewers]
+                return pull
+            case "pulls", [number, "reviews"] if int(number) <= len(items):
+                return self._submit_review(repository, int(number), body, access)
             case _:
                 raise _refuse(404, "Not Found")
+
+    def _submit_review(
+        self, repository: str, number: int, body: Mapping[str, Any], access: Access
+    ) -> dict[str, Any]:
+        pull = self.items[repository][number - 1]
+        if pull["user"]["login"] == access.login and body["event"] in (
+            "APPROVE",
+            "REQUEST_CHANGES",
+        ):
+            raise _refuse(422, "Can not approve or request changes on your own pull request")
+        review = {
+            **example("review"),
+            "id": next(self._ids),
+            "user": _account(access.login),
+            "body": body.get("body", ""),
+            "state": {
+                "APPROVE": "APPROVED",
+                "REQUEST_CHANGES": "CHANGES_REQUESTED",
+                "COMMENT": "COMMENTED",
+            }[body["event"]],
+            "submitted_at": self.next_second(),
+            "comments": body.get("comments", []),
+        }
+        self.reviews.setdefault((repository, number), []).append(review)
+        return review
 
     def add_pull(self, repository: str, branch: str, by: str = "octocat") -> dict[str, Any]:
         """Open a pull request the way somebody would on the website."""
@@ -480,6 +551,7 @@ class FakeGitHub:
         for side in ("head", "base"):
             pull[side]["ref"] = body[side]
             pull[side]["repo"]["full_name"] = repository
+        pull["head"]["sha"] = body.get("sha", "deadbeef")
         pull |= {
             "number": number,
             "html_url": f"https://github.com/{repository}/pull/{number}",
@@ -520,6 +592,13 @@ class FakeGitHub:
             case "issues", []:
                 # GitHub starts with the newest, and also lists pull requests here.
                 found = [i for i in reversed(items) if query["state"] in ("all", i["state"])]
+            case "issues", ["comments"]:
+                found = [
+                    comment
+                    for (repo, _), comments in self.comments.items()
+                    if repo == repository
+                    for comment in comments
+                ]
             case "issues", [number, "comments"]:
                 found = self.comments.get((repository, int(number)), [])
             case "pulls", []:
@@ -529,8 +608,12 @@ class FakeGitHub:
                 if query.get("sort") == "updated":
                     assert query["direction"] == "desc"
                     found.sort(key=lambda item: item["updated_at"], reverse=True)
+            case "pulls", [number]:
+                found = [items[int(number) - 1]]
             case "pulls", [number, "reviews"]:
                 found = self.reviews.get((repository, int(number)), [])
+            case "pulls", [number, "files"]:
+                found = [{"filename": "a.py", "patch": "@@ -1,2 +1,2 @@\n old\n+new"}]
             case "pulls", [number, "reviews", id, "comments"]:
                 reviews = self.reviews[repository, int(number)]
                 [found] = [review["comments"] for review in reviews if review["id"] == int(id)]
@@ -582,7 +665,7 @@ class FakeGitHub:
             "token_type": "bearer",
         }
 
-    def _new_token(self, body: Any) -> dict[str, Any]:
+    def _new_token(self, body: Any, slug: str) -> dict[str, Any]:
         wanted = [f"owner/{name}" for name in body["repositories"]]
         if not set(wanted) <= set(self.repositories):
             raise _refuse(422, "There is at least one repository that does not exist")
@@ -590,18 +673,23 @@ class FakeGitHub:
         if any(not _covers(granted.get(p), level) for p, level in body["permissions"].items()):
             raise _refuse(422, "The permissions requested are not granted to this installation.")
         token = f"ghs_{len(self._tokens)}_of_the_app"
-        self._tokens[token] = Access("octoapp[bot]", "octoapp", wanted, body["permissions"])
+        self._tokens[token] = Access(f"{slug}[bot]", slug, wanted, body["permissions"])
         expires_at = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {**example("installation-token"), "token": token, "expires_at": expires_at}
 
-    def _require_app(self, authorization: str) -> None:
+    def _require_app(self, authorization: str) -> str:
         try:
             claims = ["iss", "iat", "exp"]
             token = authorization.removeprefix("Bearer ")
             options: Any = {"require": claims}
-            jwt.decode(
-                token, self._public_key, algorithms=["RS256"], issuer=CLIENT_ID, options=options
+            decoded = jwt.decode(
+                token,
+                self._public_key,
+                algorithms=["RS256"],
+                issuer=[CLIENT_ID, "Iv23liReviewer"],
+                options=options,
             )
+            return "octoapp" if decoded["iss"] == CLIENT_ID else "second"
         except jwt.PyJWTError:
             raise _refuse(401, "A JSON web token could not be decoded") from None
 

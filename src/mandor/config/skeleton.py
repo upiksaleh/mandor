@@ -26,6 +26,14 @@ plugins:
   #     credential_ref: file://~/.config/mandor/github-app.pem
   #     act_as: {default: bot, push: user}
 
+  # Optional entries under github for polling and a separate reviewer App.
+  # See docs/operations/work-from-github.md for permissions and comment commands.
+  #     events: poll
+  #     bots:
+  #       reviewer:
+  #         client_id: Iv23liReviewer
+  #         credential_ref: file://~/.config/mandor/reviewer.pem
+
 # Agents run as you. On a server, give them a system user of their own and remove the "# " below:
 # https://github.com/upiksaleh/mandor/blob/main/docs/operations/run-on-a-server.md
 # runner:
@@ -46,6 +54,11 @@ plugins:
 
 # This file is the only place that creates projects and gives agents a role.
 # Never put a token or another secret in it.
+#
+# To enable comment commands and share approval text, add these entries to your project
+# with the GitHub logins you trust:
+#     operators: ["github:octocat"]
+#     status_comments: true
 #
 # Remove the leading "# " below and fill in your own project.
 # projects:
@@ -400,6 +413,108 @@ steps:
         mandor github pr --title "${title:-Make the requested changes}" --body-file -
       printf '%s\\n' "$text" | mandor github comment "$number" --body-file -
 """,
+    ".mandor/workflow-rules/review-pr.yaml": """\
+version: 1
+engine: speckit
+workflow: review-pr
+prompt: review-pr
+role: developer
+# Add the `review` label to start this workflow, including a PR opened by a person.
+approval: untrusted
+# trigger:
+#   event: github.pull_request.labeled
+#   label: review
+#   input:
+#     pull_request: "{{ work_item.external_ref }}"
+#     title: "{{ work_item.title }}"
+""",
+    ".mandor/workflow-rules/fix-ci.yaml": """\
+version: 1
+engine: speckit
+workflow: fix-ci
+prompt: fix-ci
+role: developer
+max_runs: 3
+approval: untrusted
+# trigger:
+#   event: github.checks.failed
+#   input:
+#     pull_request: "{{ work_item.external_ref }}"
+#     title: "{{ work_item.title }}"
+#     checks: "{{ checks.summary }}"
+""",
+    ".specify/workflows/review-pr/workflow.yml": """\
+schema_version: "1.0"
+workflow: {id: review-pr, name: Review pull request, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: review
+    type: shell
+    strict: true
+    timeout: 3900
+    output_format: json
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      profiles=$(printenv REQUEST | sed -n 's/^Reviewers: //p' | head -n 1)
+      mandor review --by "$profiles" --need all <<END
+      Review pull request $REQUEST. Inspect the current changes and report only real findings.
+      END
+  - id: submit
+    type: shell
+    strict: true
+    timeout: 600
+    env: {REQUEST: "{{ inputs.mandor_prompt }}", REVIEW: "{{ steps.review.output.stdout }}"}
+    run: |
+      number=$(printenv REQUEST | sed -nE 's/^Pull request: .*#([0-9]+)$/\\1/p' | head -n 1)
+      [ "$number" ] || { echo "expected a pull request like owner/app#12" >&2; exit 1; }
+      printf '%s\\n' "$REVIEW" | mandor github submit-review "$number"
+""",
+    ".specify/workflows/fix-ci/workflow.yml": """\
+schema_version: "1.0"
+workflow: {id: fix-ci, name: Fix CI, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: fix
+    type: shell
+    strict: true
+    timeout: 3900
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      mandor agent run developer <<END
+      Fix the failing checks in this pull request. Keep working on the current branch, run the
+      relevant tests, and explain what you changed.
+
+      $REQUEST
+      END
+  - id: review
+    type: shell
+    strict: true
+    timeout: 3900
+    output_format: json
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      mandor agent run reviewer <<END
+      Review the changes that fix the failing checks below. Report only real bugs.
+
+      $REQUEST
+      END
+  - id: publish
+    type: shell
+    strict: true
+    timeout: 1800
+    env:
+      REVIEW: "{{ steps.review.output.stdout }}"
+      VERDICT: "{{ steps.review.output.data.verdict }}"
+    run: |
+      [ "$VERDICT" = approve ] || { echo "the reviewer requested changes" >&2; exit 1; }
+      mandor github pr --title "fix: make CI pass" --body-file - <<END
+      CI was failing and mandor applied a fix on the existing pull request branch.
+
+      $REVIEW
+      END
+""",
     ".mandor/prompts/review.md": """\
 ---
 version: 1
@@ -419,11 +534,38 @@ The review:
 
 {{ input.comments }}
 """,
+    ".mandor/prompts/review-pr.md": """\
+---
+version: 1
+input:
+  pull_request: {type: string, required: true}
+  title: {type: string, required: true}
+  profile: {type: string, required: false}
+---
+Pull request: {{ input.pull_request }}
+Reviewers: {{ input.profile | default('reviewer') }}
+Title: {{ input.title }}
+Its changes so far: git diff origin/{{ repository.default_branch }}...HEAD
+""",
+    ".mandor/prompts/fix-ci.md": """\
+---
+version: 1
+input:
+  pull_request: {type: string, required: true}
+  title: {type: string, required: true}
+  checks: {type: string, required: true}
+---
+Pull request: {{ input.pull_request }}
+Title: {{ input.title }}
+Failing checks:
+{{ input.checks }}
+""",
     ".mandor/prompts/issue.md": """\
 ---
 version: 1
 input:
   issue: {type: string, required: true}
+  feedback: {type: string, required: false}
   title: {type: string, required: true}
   body: {type: string, required: true}
 ---
@@ -431,6 +573,10 @@ Issue: {{ input.issue }}
 Title: {{ input.title }}
 
 {{ input.body }}
+{% if input.feedback is defined %}
+Changes requested by the operator:
+{{ input.feedback }}
+{% endif %}
 """,
     ".mandor/prompts/implement.md": """\
 ---

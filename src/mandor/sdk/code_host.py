@@ -4,6 +4,8 @@ A plugin only translates. mandor decides who may ask, keeps anything from being 
 records it.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -39,7 +41,28 @@ class NewPullRequest:
     is_draft: bool = False
 
 
-NewItem = NewIssue | NewComment | NewPullRequest
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewSubmission:
+    """A verdict and the findings to send to a pull request."""
+
+    verdict: str
+    body: str
+    comments: tuple[ReviewComment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewRequest:
+    number: int
+    reviewers: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewReview:
+    number: int
+    review: ReviewSubmission
+
+
+NewItem = NewIssue | NewComment | NewPullRequest | ReviewRequest | NewReview
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -59,6 +82,7 @@ class Created:
     url: str
     ref: str
     """What people call it, such as `owner/app#12`. Events use the same."""
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -90,7 +114,7 @@ class CodeHost(Protocol):
     helps. Details with a `retry_at` say that seconds are not enough.
     """
 
-    async def check(self) -> tuple[CheckResult, ...]:
+    async def check(self, repositories: tuple[str, ...] = ()) -> tuple[CheckResult, ...]:
         """Tell as whom the settings let mandor act, and whether the platform accepts that."""
         ...
 
@@ -128,6 +152,17 @@ class CodeHost(Protocol):
         self, repository_ref: str, number: int, identity: str | None
     ) -> Review | None:
         """Return the newest review that asks for changes, by somebody with a say in the matter."""
+        ...
+
+    async def status_comment(
+        self,
+        repository_ref: str,
+        number: int,
+        marker: str,
+        body: str,
+        identity: str | None,
+    ) -> Created:
+        """Create or update the one status comment identified by a hidden marker."""
         ...
 
     async def git_access(self, repository_ref: str, identity: str | None) -> GitAccess | None:

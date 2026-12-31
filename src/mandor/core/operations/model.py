@@ -226,6 +226,10 @@ class OperationRepository(Protocol):
         """
         ...
 
+    async def latest_for_work_item(self, work_item_id: str) -> Sequence[Operation]:
+        """Return operations of a work item, newest first, including ended ones."""
+        ...
+
     async def events(self, operation_id: str) -> Sequence[OperationEvent]:
         """Return every state change, oldest first."""
         ...

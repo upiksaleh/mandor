@@ -95,8 +95,7 @@ def _with_polling[T](config_file: Path, use: Callable[[EventPolling], Awaitable[
     async def run() -> T:
         container = Container(config_file)
         async with container._database() as (config, found, unit_of_work):
-            actions = container._actions(unit_of_work, found)
-            events = container._events(config, unit_of_work, actions)
+            events = container._application(config, unit_of_work, found).events
             return await use(EventPolling(unit_of_work, events, container.clock, container.ids))
 
     return asyncio.run(run())

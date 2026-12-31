@@ -30,6 +30,8 @@ class ProjectDeclaration:
     name: str
     repositories: tuple[RepositorySpec, ...]
     memberships: tuple[Membership, ...]
+    operators: tuple[str, ...] = ()
+    status_comments: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +43,8 @@ class Project:
     repositories: tuple[RepositoryBinding, ...]
     memberships: tuple[Membership, ...]
     active: bool = True
+    operators: tuple[str, ...] = ()
+    status_comments: bool = False
 
     def role_of(self, agent: str) -> str | None:
         return next((member.role for member in self.memberships if member.agent == agent), None)
@@ -75,6 +79,8 @@ def reconcile(
         name=declared.name,
         repositories=tuple(bindings[name] for name in sorted(bindings)),
         memberships=declared.memberships,
+        operators=declared.operators,
+        status_comments=declared.status_comments,
     )
 
 

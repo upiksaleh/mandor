@@ -16,6 +16,7 @@ from mandor.core.operations.model import (
     transition_invalid,
 )
 from mandor.sdk.errors import ErrorCode
+from mandor.storage.events import queue_status
 from mandor.storage.tables import (
     IdempotencyKeyRow,
     OperationEventRow,
@@ -87,6 +88,14 @@ class SqlOperationRepository:
         )
         return [_to_operation(row) for row in rows]
 
+    async def latest_for_work_item(self, work_item_id: str) -> Sequence[Operation]:
+        rows = await self._session.scalars(
+            select(OperationRow)
+            .where(OperationRow.work_item_id == work_item_id)
+            .order_by(OperationRow.created_at.desc(), OperationRow.operation_id.desc())
+        )
+        return [_to_operation(row) for row in rows]
+
     async def count(self, workflow: str, work_item_id: str) -> int:
         query = select(func.count()).where(
             OperationRow.workflow == workflow, OperationRow.work_item_id == work_item_id
@@ -140,6 +149,7 @@ class SqlOperationRepository:
             if updated is None:
                 raise transition_invalid(operation.operation_id, event.from_state, event.to_state)
         await self._session.execute(insert(OperationEventRow).values(asdict(event)))
+        await queue_status(self._session, change)
 
     async def events(self, operation_id: str) -> Sequence[OperationEvent]:
         rows = await self._session.scalars(
