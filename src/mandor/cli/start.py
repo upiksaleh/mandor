@@ -1,6 +1,7 @@
 """Shared by the two commands that start an operation."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -8,9 +9,11 @@ from typing import Annotated
 import typer
 
 from mandor.cli.context import container_of
+from mandor.core.digest import digest
 from mandor.core.ids import IdPrefix
 from mandor.core.operations.model import Operation
 from mandor.core.operations.start import StartOperation
+from mandor.sdk.errors import ErrorCode
 
 ProjectOption = Annotated[
     str | None, typer.Option(help="Project to work on. Default: the default project of --agent.")
@@ -40,13 +43,28 @@ def start_operation(
     input_files: list[str] | None,
 ) -> None:
     container = container_of(ctx)
+    parent_operation_id = container.operation_of_workflow(
+        ErrorCode.PROJECT_ACCESS_DENIED,
+        "start another workflow",
+        "start child workflows only from a workflow step",
+    )
+    values = read_inputs(inputs or [], input_files or [])
+    key = container.ids.new(IdPrefix.IDEMPOTENCY)
+    if parent_operation_id:
+        key = "child:" + digest(
+            json.dumps(
+                {"parent": parent_operation_id, "workflow": workflow, "inputs": values},
+                sort_keys=True,
+            ).encode()
+        )
     command = StartOperation(
         workflow=workflow,
         project=project,
         repository=repository,
         agent=agent,
-        inputs=read_inputs(inputs or [], input_files or []),
-        idempotency_key=container.ids.new(IdPrefix.IDEMPOTENCY),
+        inputs=values,
+        idempotency_key=key,
+        parent_operation_id=parent_operation_id,
     )
 
     async def run() -> Operation:

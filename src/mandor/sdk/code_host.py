@@ -21,6 +21,13 @@ class NewIssue:
     title: str
     body: str
     labels: tuple[str, ...] = ()
+    parent: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RiskLabel:
+    number: int
+    level: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -63,7 +70,7 @@ class NewReview:
     review: ReviewSubmission
 
 
-NewItem = NewIssue | NewComment | NewPullRequest | ReviewRequest | NewReview
+NewItem = RiskLabel | NewIssue | NewComment | NewPullRequest | ReviewRequest | NewReview
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

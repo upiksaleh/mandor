@@ -6,6 +6,8 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 
 ### Upgrade notes
 
+- Run `mandor db migrate` to store workflow permissions and parent operation IDs.
+
 - `mandor up` runs the server and worker together. `mandor service install` installs a user
   systemd service, and `mandor status` summarizes operations without contacting the server.
 - `mandor db migrate` keeps the three newest SQLite backups. `mandor db backup <file>` makes an
@@ -16,6 +18,9 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 - Plugins that implement `CodeHost` need to accept repository references in `check` and support `status_comment`, `NewReview` and `ReviewRequest`.
 
 ### Added
+
+- Workflows can respond to newly opened GitHub issues and start child workflows from their
+  `may_start` list. See the parent and children with `mandor operation status`.
 
 - Retryable worker failures resume automatically after one, five, and fifteen minutes. Agent
   profiles can set `on_limit: wait` to wait for a vendor quota reset without holding a worker slot.

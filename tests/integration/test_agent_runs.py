@@ -87,6 +87,7 @@ class Site:
     def begin(self, issue: int | None = None) -> None:
         """Begin an operation the way a worker does. Those for the same issue share a worktree."""
         run = ("workflow", "run", "implement", "--project", "example", "--input", "task=x")
+        self.monkeypatch.delenv("MANDOR_OPERATION", raising=False)
         self.operation = self.run(*run).strip()
         self._claim = asyncio.run(self._begin(issue))
         self.monkeypatch.setenv("MANDOR_OPERATION", self.operation)
@@ -402,6 +403,7 @@ def test_profile_of_the_other_kind_is_named(site: Site) -> None:
     assert "there is no agent-profiles/nobody.yaml" in site.refused("RUNNER_UNAVAILABLE", "nobody")
     site.profile("claude", "client: claude-code")
     run = ("workflow", "run", "implement", "--project", "example", "--input", "task=x")
+    site.monkeypatch.delenv("MANDOR_OPERATION")
     result = site.invoke(*run)
     assert "agent-profiles/claude.yaml has version 2, for `mandor agent run` only" in result.stderr
 
@@ -560,7 +562,7 @@ def test_session_ends_with_its_time_or_a_change_of_the_agent(
 
 def test_changed_schema_starts_a_new_session(site: Site) -> None:
     schema = site.folder / ".mandor" / "schemas" / "size.json"
-    schema.parent.mkdir()
+    schema.parent.mkdir(exist_ok=True)
     site.agent("claude", _forgetful(_claude(result="{}")))
     site.profile("developer", "client: claude-code", "output: size", REUSE)
     for properties in ({}, {"size": {"type": "string"}}):

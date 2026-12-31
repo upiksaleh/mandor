@@ -453,6 +453,15 @@ class FakeGitHub:
                             )
                             return 200, comment
                 raise _refuse(404, "Not Found")
+            case _, ["repos", owner, name, "issues", number, "labels"]:
+                repository = f"{owner}/{name}"
+                self._require_access(
+                    authorization, repository, "issues", "write" if method == "POST" else "read"
+                )
+                if method == "POST":
+                    for label in body["labels"]:
+                        self.label(repository, int(number), label)
+                return 200, self.items[repository][int(number) - 1]["labels"]
             case _, ["repos", owner, name, "labels", *label] if len(label) < 2:
                 repository = f"{owner}/{name}"
                 level = "read" if method == "GET" else "write"
@@ -591,7 +600,9 @@ class FakeGitHub:
                 ]
             case "issues", []:
                 # GitHub starts with the newest, and also lists pull requests here.
-                found = [i for i in reversed(items) if query["state"] in ("all", i["state"])]
+                found = [
+                    _as_issue(i) for i in reversed(items) if query["state"] in ("all", i["state"])
+                ]
             case "issues", ["comments"]:
                 found = [
                     comment

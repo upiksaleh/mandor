@@ -6,11 +6,12 @@ from enum import StrEnum
 from typing import Protocol
 
 from mandor.core.ids import ENTROPY_BYTES, IdPrefix, format_id
-from mandor.sdk.code_host import NewComment, NewIssue, NewItem, NewReview, ReviewRequest
+from mandor.sdk.code_host import NewComment, NewIssue, NewItem, NewReview, ReviewRequest, RiskLabel
 
 
 class ActionKind(StrEnum):
     ISSUE = "issue"
+    RISK_LABEL = "risk_label"
     COMMENT = "comment"
     PULL_REQUEST = "pull_request"
     REVIEW = "review"
@@ -43,6 +44,8 @@ class ExternalAction:
 
 
 def kind_of(item: NewItem) -> ActionKind:
+    if isinstance(item, RiskLabel):
+        return ActionKind.RISK_LABEL
     if isinstance(item, ReviewRequest):
         return ActionKind.REVIEW_REQUEST
     if isinstance(item, NewReview):
@@ -54,7 +57,11 @@ def kind_of(item: NewItem) -> ActionKind:
 
 def action_key(asker: str, repository_id: str, item: NewItem) -> str:
     """Name what an operation asks for, so that asking again finds it instead of making it twice."""
-    asked = [asker, repository_id, kind_of(item), asdict(item)]
+    fields = asdict(item)
+    if isinstance(item, NewIssue) and item.parent is None:
+        # Keep the keys of issues made before sub-issues were supported.
+        del fields["parent"]
+    asked = [asker, repository_id, kind_of(item), fields]
     content = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).digest()
     return format_id(IdPrefix.ACTION, content[:ENTROPY_BYTES])
 

@@ -351,6 +351,7 @@ class EventService:
             command = StartOperation(
                 workflow=workflow,
                 inputs=_inputs(trigger, event),
+                auto_start=trigger.auto_start and event.event_type == "github.issues.opened",
                 idempotency_key=f"{event.event_id}/{workflow}",
                 project=project.name,
                 repository=event.repository,
@@ -539,7 +540,10 @@ def _refusal(incoming: IncomingEvent, projects: list[str]) -> EventOutcome | Non
             error=ErrorCode.PROJECT_CONTEXT_REQUIRED,
             reason=f"several projects use {incoming.repository_ref}: {', '.join(projects)}",
         )
-    if projects and not incoming.actor_is_trusted:
+    if projects and (
+        not incoming.actor_is_trusted
+        or (incoming.event_type == "github.issues.opened" and not incoming.author_is_trusted)
+    ):
         advice = "somebody who has must do it"
         if incoming.before != incoming.after:
             advice = "somebody who has must remove the label and add it again"

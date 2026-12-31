@@ -700,3 +700,16 @@ def test_repeated_review_steps_recover_lost_responses(site: Site, operation: str
     assert "create_review succeeded" in audit
     assert "github:octoapp[bot]" in audit
     assert "Fix it." not in audit
+
+
+def test_risk_assessment_labels_a_pull_once(site: Site, operation: str) -> None:
+    site.github.add_issue("owner/app", Access("reporter"))
+    args = ("github", "risk", "2")
+    answer = '{"level":"low","reasons":["docs only"]}'
+    assert site.invoke(*args, stdin='{"level":"safe","reasons":[]}').exit_code == 2
+    for _ in range(2):
+        site.run(*args, stdin=answer)
+    assert [
+        r.body for r in site.github.requests if r.method == "POST" and r.path.endswith("/labels")
+    ] == [{"labels": ["risk:low"]}]
+    assert "create_risk_label succeeded" in site.run("audit", "show", operation)

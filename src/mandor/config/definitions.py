@@ -61,6 +61,7 @@ class TriggerEntry(Section):
     event: Text
     label: Text | None = None
     input: dict[InputName, str] = Field(default_factory=dict)
+    auto_start: bool = Field(default=False, strict=True)
 
 
 class WorkflowEntry(Section):
@@ -71,6 +72,7 @@ class WorkflowEntry(Section):
     role: Text
     approval: ApprovalMode | None = None
     max_runs: Annotated[int, Field(ge=1)] = 5
+    may_start: tuple[Text, ...] = ()
     trigger: TriggerEntry | None = None
 
 
@@ -146,13 +148,20 @@ def load_definitions(
         file.name: _workflow(file, default_engine, prompts, engines, event_types)
         for file in _files(folder / "workflow-rules", ".yaml", ErrorCode.WORKFLOW_INVALID)
     }
+    for rule in workflows.values():
+        unknown = sorted(set(rule.may_start) - workflows.keys())
+        if unknown:
+            raise MandorError(
+                ErrorCode.WORKFLOW_INVALID,
+                f"workflow {rule.name}: may_start names unknown workflows {', '.join(unknown)}",
+            )
     own = {
         schema.name: schema
         for schema in map(_schema, _files(_SCHEMAS, ".json", ErrorCode.CONFIG_INVALID))
     }
     schemas = dict(own)
     for file in _files(folder / "schemas", ".json", ErrorCode.CONFIG_INVALID):
-        if file.name in own or file.name == _ANY_TEXT:
+        if (file.name in own and file.name != "risk") or file.name == _ANY_TEXT:
             raise file.invalid("mandor uses this name itself; choose another one")
         schemas[file.name] = _schema(file)
     profiles: dict[str, AgentProfile] = {}
@@ -338,8 +347,12 @@ def _workflow(
         engine_workflow=engine_workflow,
         trigger=entry.trigger
         and Trigger(
-            event=entry.trigger.event, label=entry.trigger.label, inputs=entry.trigger.input
+            event=entry.trigger.event,
+            label=entry.trigger.label,
+            inputs=entry.trigger.input,
+            auto_start=entry.trigger.auto_start,
         ),
+        may_start=entry.may_start,
     )
 
 
@@ -355,6 +368,8 @@ def _trigger_problems(
         yield f"trigger.label: Field required, because {event.name} adds a label"
     elif not event.adds_label and trigger.label is not None:
         yield f"trigger.label: {event.name} adds no label, so remove this line"
+    if trigger.auto_start and trigger.event != "github.issues.opened":
+        yield "trigger.auto_start: only for github.issues.opened"
     fields = {**WORK_ITEM_FIELDS, **(event.details if event else {})}
     for name, template in trigger.input.items():
         for problem in template_problems(template, fields):

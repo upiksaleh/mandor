@@ -170,6 +170,14 @@ def test_label_of_an_outsider_does_not_count(ready: Path) -> None:
     assert result.startswith("  PROJECT_ACCESS_DENIED: github:octocat has no say in owner/app")
 
 
+def test_outsider_cannot_auto_start_a_workflow(ready: Path) -> None:
+    incoming = replace(LABELED, event_type="github.issues.opened", author_is_trusted=False)
+    [event] = _receive(ready, incoming)
+    assert event and event.outcomes and event.outcomes[0].error == "PROJECT_ACCESS_DENIED"
+    assert _with_services(ready, lambda app: app.events.dispatch()) is None
+    assert _run(ready, "operation", "list") == "no operations\n"
+
+
 def test_delivery_that_came_before_changes_nothing(ready: Path) -> None:
     changed = replace(LABELED, payload=replace(LABELED.payload, title="Something else"))
     first, second = _receive(ready, LABELED, changed)

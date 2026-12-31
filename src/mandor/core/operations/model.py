@@ -63,6 +63,8 @@ class Operation:
     failure: OperationFailure | None = None
     work_item_id: str | None = None
     """The task elsewhere that started it, if one did."""
+    parent_operation_id: str | None = None
+    """The operation that started this one from a workflow step, if one did."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -186,6 +188,10 @@ class PromptSnapshot:
     timeout_minutes: int
     engine: str
     engine_workflow: str | None = None
+    may_start: tuple[str, ...] = ()
+    auto_start: bool = False
+    labels: tuple[str, ...] = ()
+    reviewers: tuple[str, ...] = ()
     engine_definition: str | None = None
     """What the engine runs instead of `command`, when it has workflows of its own."""
 
@@ -248,6 +254,10 @@ class OperationRepository(Protocol):
 
     async def latest_for_work_item(self, work_item_id: str) -> Sequence[Operation]:
         """Return operations of a work item, newest first, including ended ones."""
+        ...
+
+    async def children_of(self, operation_id: str) -> Sequence[Operation]:
+        """Return the workflows started by this operation, oldest first."""
         ...
 
     async def events(self, operation_id: str) -> Sequence[OperationEvent]:

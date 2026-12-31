@@ -96,10 +96,30 @@ class TurnService:
         profile = definitions.turn_profile(command.profile)
         prompt = await self._prompt(command, profile, operation, project, definitions)
         repository = project.repository(operation.repository)
+        schema = definitions.schemas[profile.output] if profile.output else None
+        if schema and schema.name == "triage":
+            async with self._unit_of_work() as uow:
+                snapshot = await uow.snapshots.find(operation.operation_id)
+            if not snapshot or not snapshot.may_start:
+                raise MandorError(ErrorCode.WORKFLOW_INVALID, "triage needs may_start choices")
+            choices = {
+                "workflow": snapshot.may_start,
+                "labels": snapshot.labels,
+                "reviewers": snapshot.reviewers,
+            }
+            content = json.loads(json.dumps(schema.content))
+            props = content["properties"]
+            props["workflow"]["enum"] = snapshot.may_start
+            for key in ("labels", "reviewers"):
+                props[key]["items"]["enum"] = choices[key]
+            schema = replace(schema, content=content)
+            options = json.dumps(choices, sort_keys=True)
+            profile = replace(profile, digest=digest((profile.digest + options).encode()))
+            prompt = f"Allowed choices (use an empty list if none): {options}\n\n{prompt}"
         conversation = _Conversation(
             operation=operation,
             profile=profile,
-            schema=definitions.schemas[profile.output] if profile.output else None,
+            schema=schema,
             worktree_id=stored.worktree_id,
             worktree=self._runner.worktree(operation.operation_id, stored.place, repository),
         )

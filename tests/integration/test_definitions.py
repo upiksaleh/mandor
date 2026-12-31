@@ -42,8 +42,11 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
         "implement: prompt implement, role developer\n"
         "issue-to-pr: prompt issue, role developer\n"
         "resolve-conflict: prompt resolve-conflict, role developer\n"
+        "retrospective: prompt retrospective, role developer\n"
         "review-pr: prompt review-pr, role developer\n"
         "revise-pr: prompt review, role developer\n"
+        "split-issue: prompt issue, role developer\n"
+        "triage: prompt triage, role developer\n"
     )
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
     assert "  engine: builtin\n" in shown
@@ -169,9 +172,7 @@ def test_trigger_of_a_review_knows_what_the_reviewer_wrote(initialized: Path) ->
 @pytest.mark.parametrize(
     ("event", "label", "inputs", "reason"),
     [
-        ("github.issues.opened", "x", TASK, "github.issues.opened is not supported; known events: "
-         "github.checks.failed, github.issues.labeled, "
-         f"{REVIEWED}, github.pull_request.labeled"),
+        ("github.issues.opened", "x", TASK, "github.issues.opened adds no label"),
         ("github.issue_comment.created", None, TASK,
          "github.issue_comment.created is not supported"),
         ("github.issues.labeled", None, TASK,

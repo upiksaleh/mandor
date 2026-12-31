@@ -17,6 +17,7 @@ from mandor.plugins.github.events import (
     CHANGES_REQUESTED,
     COMMENTED,
     LABELED,
+    OPENED,
     PULL_REQUEST_LABELED,
     GitHubEvents,
 )
@@ -90,6 +91,15 @@ def test_label_becomes_an_event() -> None:
     assert event.payload.title == "Export fails for empty lists"
     assert event.payload.body == "Steps:\n1. Open an empty list\n2. Export it"
     assert event.payload.url == "https://github.com/Owner/app/issues/12"
+
+
+def test_opened_issue_becomes_an_event() -> None:
+    event = _receive(_changed(action="opened"))
+    assert event is not None
+    assert event.event_type == OPENED
+    assert event.before == ()
+    assert event.after == ("bug", "Ready-Dev")
+    assert event.external_ref == "Owner/app#12"
 
 
 def test_issue_without_a_description_has_an_empty_body() -> None:
@@ -166,7 +176,6 @@ def test_author_whose_account_is_gone_is_nobody_else() -> None:
         ("ping", {}),
         ("push", {}),
         ("pull_request", {}),
-        ("issues", {"action": "opened"}),
         ("issues", {"action": "unlabeled"}),
         ("issues", {"label": None}),
     ],
@@ -323,6 +332,19 @@ def test_label_is_found_once(github: FakeGitHub, reader: _Reader) -> None:
     assert (event.payload.title, event.payload.body) == ("Export fails", "One\nTwo")
     assert (event.branch, event.is_from_fork) == (None, False)
     assert [reader.new(), reader.new(), reader.new()] == [[], [], []]
+
+
+def test_opened_issue_is_found_by_polling(github: FakeGitHub, reader: _Reader) -> None:
+    reader.ask()
+    _issue(github, title="Needs triage")
+    github.add_pull("owner/app", "feat/2-add")
+    [event] = reader.new()
+    assert (event.event_type, event.external_ref) == (OPENED, "owner/app#1")
+    assert event.before == ()
+    assert event.after == ()
+    assert reader.new() == []
+    outsider = _receive(_changed(action="opened", issue__author_association="NONE"))
+    assert outsider and not outsider.actor_is_trusted
 
 
 def test_webhook_and_question_make_the_same_event_of_a_label(

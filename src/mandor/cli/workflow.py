@@ -60,7 +60,11 @@ def inspect(ctx: typer.Context, workflow: str) -> None:
     if rule.trigger:
         label = f", label {rule.trigger.label}" if rule.trigger.label else ""
         lines.append(f"  trigger: {rule.trigger.event}{label}")
+        if rule.trigger.auto_start:
+            lines.append("  trigger auto start: yes")
         lines.append(f"  max runs: {rule.max_runs} for the same issue or pull request")
+    if rule.may_start:
+        lines.append(f"  may start: {', '.join(rule.may_start)}")
     lines += [
         f"  input {field.name}: {field.type}, {'required' if field.required else 'optional'}"
         for field in definitions.prompts[rule.prompt].inputs

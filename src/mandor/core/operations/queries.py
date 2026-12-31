@@ -59,6 +59,7 @@ class OperationStatus:
     worktree_removed_at: datetime | None = None
     retry_at: datetime | None = None
     attempts: int = 0
+    children: Sequence[Operation] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +118,7 @@ class OperationQueries:
             stored = await uow.worktrees.of_operation(operation_id)
             pull_request = await uow.actions.pull_request_of(operation_id)
             turns = await uow.turns.of_operation(operation_id)
+            children = await uow.operations.children_of(operation_id)
         approval, work_item = overview.approval, overview.work_item
         if run is None or run.base_commit is None or project is None or stored is None:
             return OperationStatus(
@@ -126,6 +128,7 @@ class OperationQueries:
                 work_item=work_item,
                 retry_at=run.retry_at if run else None,
                 attempts=run.attempts if run else 0,
+                children=children,
             )
         repository, place = project.repository(operation.repository), stored.place
         report = await self._runner.report(operation_id, place, repository, run.base_commit)
@@ -142,6 +145,7 @@ class OperationQueries:
             worktree_removed_at=stored.removed_at,
             retry_at=run.retry_at,
             attempts=run.attempts,
+            children=children,
         )
 
     async def history(self, operation_id: str, caller: Caller) -> OperationHistory:

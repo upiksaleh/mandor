@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from mandor.plugins.github.api import GitHubApi
 
 LABELED = "github.issues.labeled"
+OPENED = "github.issues.opened"
 PULL_REQUEST_LABELED = "github.pull_request.labeled"
 COMMENTED = "github.issue_comment.created"
 CHANGES_REQUESTED = "github.pull_request.changes_requested"
@@ -118,6 +119,14 @@ class _ListedIssue(_Issue):
     repository_url: str
 
 
+class _NewIssue(_Issue):
+    created_at: AwareDatetime
+
+
+class _Issues(RootModel[list[_NewIssue]]):
+    pass
+
+
 class _IssueEvent(BaseModel):
     id: int
     event: str
@@ -138,6 +147,12 @@ class _Webhook(BaseModel):
 class _Labeled(BaseModel):
     issue: _Issue
     label: _Label | None = None
+    repository: _Repository
+    sender: User
+
+
+class _Opened(BaseModel):
+    issue: _NewIssue
     repository: _Repository
     sender: User
 
@@ -195,6 +210,7 @@ class _Cursor(BaseModel):
     """
 
     issue_events: tuple[int, int]
+    numbers: tuple[int, int] | None = None
     pulls: tuple[AwareDatetime, AwareDatetime]
     comments: AwareDatetime | None = None
     earlier_comments: AwareDatetime | None = None
@@ -204,6 +220,7 @@ class _Cursor(BaseModel):
 class GitHubEvents:
     event_types = (
         EventType(name=LABELED, adds_label=True),
+        EventType(name=OPENED),
         EventType(name=PULL_REQUEST_LABELED, adds_label=True),
         EventType(name=CHANGES_REQUESTED, details={"review": ("author", "body", "comments")}),
         EventType(name=CHECKS_FAILED, details={"checks": ("summary",)}),
@@ -259,6 +276,10 @@ class GitHubEvents:
                     delivery_of(headers),
                     labeled.issue.updated_at,
                 )
+        if kind == "issues" and action == "opened":
+            opened = parse(_Opened, body)
+            delivery_of(headers)
+            return _opened(opened.issue, opened.repository.full_name)
         if kind == "pull_request" and action == "labeled":
             if "pull_request" not in json.loads(body):
                 return None
@@ -307,6 +328,9 @@ class GitHubEvents:
     async def poll(self, repository_ref: str, cursor: str | None) -> Polled:
         last = _Cursor.model_validate_json(cursor) if cursor else None
         try:
+            number, opened = await self._new_issues(
+                repository_ref, last.numbers[0] if last and last.numbers else None
+            )
             event_id, labels = await self._new_issue_events(
                 repository_ref, last.issue_events[0] if last else None
             )
@@ -324,15 +348,33 @@ class GitHubEvents:
             raise
         new = _Cursor(
             issue_events=(last.issue_events[1] if last else event_id, event_id),
+            numbers=(last.numbers[1] if last and last.numbers else number, number),
             pulls=(last.pulls[1] if last else updated_at, updated_at),
             comments=max(last.comments, comment_at) if last and last.comments else comment_at,
             earlier_comments=last.comments if last else comment_at,
             reported=reported,
         )
         events = sorted(
-            (*labels, *reviews, *comments, *checks), key=lambda event: event.occurred_at
+            (*opened, *labels, *reviews, *comments, *checks), key=lambda event: event.occurred_at
         )
         return Polled(events=tuple(events), cursor=new.model_dump_json())
+
+    async def _new_issues(
+        self, repository: str, after: int | None
+    ) -> tuple[int, list[IncomingEvent]]:
+        """Issue events omit creation. Numbers distinguish issues opened in the same second."""
+        api = await self._identities.sign_in("bot", _PERMISSIONS)
+        newest = after or 0
+        found: list[IncomingEvent] = []
+        async for issue in api.entries(
+            repository, "/issues", _Issues, state="all", sort="created", direction="desc"
+        ):
+            newest = max(newest, issue.number)
+            if after is None or issue.number <= after:
+                break
+            if not issue.pull_request:
+                found.append(_opened(issue, repository))
+        return newest, found
 
     async def _new_checks(
         self, repository: str, last: _Cursor | None
@@ -566,6 +608,25 @@ class GitHubEvents:
                 raise
             # A webhook does not come again, so rather ask the operator.
             return False
+
+
+def _opened(issue: _NewIssue, repository: str) -> IncomingEvent:
+    author = f"github:{name_of(issue.user)}"
+    trusted = issue.user is not None and issue.author_association in INSIDERS
+    return IncomingEvent(
+        event_type=OPENED,
+        delivery_id=f"issue:{repository.casefold()}:{issue.number}:opened",
+        repository_ref=repository,
+        external_ref=f"{repository}#{issue.number}",
+        actor_ref=author,
+        actor_is_trusted=trusted,
+        author_ref=author,
+        author_is_trusted=trusted,
+        occurred_at=issue.created_at,
+        payload=issue.content,
+        before=(),
+        after=tuple(label.name for label in issue.labels),
+    )
 
 
 def _closed(

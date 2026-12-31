@@ -179,6 +179,16 @@ def _queues(declarations: Declarations) -> tuple[Queue, ...]:
                     ErrorCode.CONFIG_INVALID,
                     f"projects.{name}.repositories.{key}.merge needs a unique GitHub repository",
                 )
+            for condition in settings.enter_when:
+                if (
+                    condition.label
+                    and condition.label.casefold().startswith("risk:")
+                    and not condition.paths
+                ):
+                    raise MandorError(
+                        ErrorCode.CONFIG_INVALID,
+                        f"projects.{name}.repositories.{key}.merge risk labels require paths",
+                    )
             queues[ref] = Queue(
                 project=name,
                 repository=key,

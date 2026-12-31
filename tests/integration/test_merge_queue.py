@@ -91,7 +91,13 @@ def cli(site, *args, success=True):
 
 
 @pytest.mark.parametrize(
-    "setting", ["enter_when: [{}]", "on_conflict: absent", "on_failure: absent"]
+    "setting",
+    [
+        "enter_when: [{}]",
+        "enter_when: [{label: risk:low}]",
+        "on_conflict: absent",
+        "on_failure: absent",
+    ],
 )
 def test_bad_conditions_and_workflow_references_are_refused(site, setting):
     original = 'enter_when: [{approved_by: 1}, {label: ready, paths: ["docs/**"]}]'

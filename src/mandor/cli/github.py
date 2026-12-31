@@ -17,6 +17,7 @@ from mandor.sdk.code_host import (
     Review,
     ReviewComment,
     ReviewSubmission,
+    RiskLabel,
 )
 from mandor.sdk.errors import ErrorCode
 
@@ -80,6 +81,7 @@ def issue(
     ctx: typer.Context,
     title: TitleOption,
     body_file: BodyOption,
+    parent: Annotated[int | None, typer.Option(min=1, help="Parent issue number.")] = None,
     labels: Annotated[
         list[str] | None, typer.Option("--label", help="A label. Can be repeated.")
     ] = None,
@@ -88,8 +90,30 @@ def issue(
     repository: RepositoryOption = None,
 ) -> None:
     """Open an issue and print its address."""
-    item = NewIssue(title=title, body=_read(body_file), labels=tuple(labels or ()))
+    item = NewIssue(title=title, body=_read(body_file), labels=tuple(labels or ()), parent=parent)
     _create(ctx, item, _place(ctx, identity, project, repository))
+
+
+@github_app.command()
+def risk(
+    ctx: typer.Context,
+    number: Number,
+    identity: AsOption = None,
+    project: ProjectOption = None,
+    repository: RepositoryOption = None,
+) -> None:
+    """Add the risk label from a structured assessment on standard input."""
+    text = read_standard_input()
+    schema = asyncio.run(container_of(ctx).load_definitions()).schemas["risk"]
+    raw, problems = read_answer(text, schema.content)
+    result = cast(dict[str, Any], raw)
+    if problems or result.get("level") not in ("low", "medium", "high"):
+        raise typer.BadParameter("standard input must be risk JSON")
+    _create(
+        ctx,
+        RiskLabel(number=number, level=result["level"]),
+        _place(ctx, identity, project, repository),
+    )
 
 
 @github_app.command()

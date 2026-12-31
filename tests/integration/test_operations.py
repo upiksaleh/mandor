@@ -14,7 +14,7 @@ from mandor.config.loader import load_config
 from mandor.core.caller import Caller
 from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
-from mandor.core.operations.model import PromptSnapshot
+from mandor.core.operations.model import OperationState, PromptSnapshot, transition
 from mandor.core.operations.start import OperationStart, StartOperation
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.storage.database import open_engine
@@ -104,6 +104,57 @@ def test_started_operation_is_queued_with_its_whole_history(ready: Path) -> None
     ]
     assert "  start_operation succeeded, requested by " in lines[4]
     assert "    policy: agent has role developer" in lines
+
+
+def test_workflow_children_are_limited_and_shown(
+    ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rule = ready.parent / ".mandor/workflow-rules/implement.yaml"
+    rule.write_text(rule.read_text() + "may_start: [implement, feature]\n")
+    parent = _start(ready)
+    rule.write_text(rule.read_text().replace("feature]", "feature, issue-to-pr]"))
+
+    async def running(uow: SqlUnitOfWork) -> None:
+        operation = await uow.operations.oldest_queued((), ())
+        assert operation
+        await uow.operations.save(
+            transition(operation, OperationState.RUNNING, SystemClock().now())
+        )
+        await uow.commit()
+
+    monkeypatch.setenv("MANDOR_OPERATION", parent)
+
+    def refused(*args: str) -> None:
+        assert _invoke(ready, "workflow", "run", *args).stderr.startswith("PROJECT_ACCESS_DENIED:")
+
+    refused("implement", "--input", "task=x")
+    _with_database(ready, running)
+    refused("issue-to-pr")
+    refused("implement", "--project", "other", "--input", "task=x")
+    first = _start(ready)
+    second = _run(ready, "workflow", "run", "feature", "--input", "task=y").strip()
+    status = _run(ready, "operation", "status", parent)
+    assert first != second and first in status and second in status
+    assert f"  parent: {parent}\n" in _run(ready, "operation", "status", first)
+    for number in range(8):
+        _start(ready, task=str(number))
+    assert _start(ready) == first
+    refused("implement", "--input", "task=eleven")
+    _run(ready, "operation", "cancel", parent)
+    assert "state: queued" in _run(ready, "operation", "status", first)
+    _with_database(ready, running)
+    monkeypatch.setenv("MANDOR_OPERATION", first)
+    refused("implement", "--input", "task=grandchild")
+
+
+def test_existing_operation_survives_workflow_migration(
+    ready: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
+    operation = _start(ready)
+    migrate_down(load_config(ready).database_path, "0021")
+    assert "0022" in _run(ready, "db", "migrate")
+    assert _snapshot(ready, operation).may_start == ()
+    assert "parent:" not in _run(ready, "operation", "status", operation)
 
 
 def test_file_content_reaches_the_prompt_unchanged(ready: Path) -> None:

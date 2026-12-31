@@ -28,6 +28,7 @@ from mandor.sdk import (
     Review,
     ReviewRequest,
     ReviewSubmission,
+    RiskLabel,
 )
 
 if TYPE_CHECKING:
@@ -45,6 +46,18 @@ _FOR_PULL_REQUESTS = {"pull_requests": "write", "contents": "read"}
 _FOR_REVIEWS = {"pull_requests": "read"}
 _FOR_REVIEW_ACTIONS = {"pull_requests": "write"}
 _FOR_PUSHES = {"contents": "write"}
+
+
+class _Parent(BaseModel):
+    id: int
+
+
+class _Label(BaseModel):
+    name: str
+
+
+class _Labels(RootModel[list[_Label]]):
+    pass
 
 
 class _Item(BaseModel):
@@ -215,8 +228,18 @@ class GitHubCodeHost:
             return await self.request_review(
                 repository, item.number, item.reviewers, request.identity
             )
+        api = await self._sign_in(request)
+        if isinstance(item, RiskLabel):
+            applied = await _risk(api, request, item, apply=True)
+            assert applied is not None
+            return applied
         path, fields = _request_for(item, request.marker)
-        made = await (await self._sign_in(request)).request(repository, "POST", path, _Item, fields)
+        if isinstance(item, NewIssue) and item.parent:
+            parent = await api.request(repository, "GET", f"/issues/{item.parent}", _Parent)
+            if not parent:
+                raise MandorError(ErrorCode.RESOURCE_NOT_FOUND, "parent issue not found")
+            fields["parent_issue_id"] = parent.id
+        made = await api.request(repository, "POST", path, _Item, fields)
         if made is None and isinstance(item, NewComment):
             raise MandorError(
                 ErrorCode.RESOURCE_NOT_FOUND,
@@ -230,6 +253,8 @@ class GitHubCodeHost:
     async def find(self, request: CreateRequest, since: datetime) -> Created | None:
         item, repository = request.item, request.repository_ref
         api = await self._sign_in(request)
+        if isinstance(item, RiskLabel):
+            return await _risk(api, request, item, apply=False)
         if isinstance(item, ReviewRequest):
             pull = await api.request(repository, "GET", f"/pulls/{item.number}", _PullInfo)
             if pull and set(item.reviewers) <= {user.login for user in pull.requested_reviewers}:
@@ -442,6 +467,7 @@ class GitHubCodeHost:
     async def _sign_in(self, request: CreateRequest) -> "GitHubApi":
         permissions = {
             NewIssue: _FOR_ISSUES,
+            RiskLabel: _FOR_ISSUES,
             NewComment: _FOR_COMMENTS,
             NewPullRequest: _FOR_PULL_REQUESTS,
             NewReview: _FOR_REVIEW_ACTIONS,
@@ -454,12 +480,37 @@ class GitHubCodeHost:
     def _identity(self, request: CreateRequest) -> str:
         chosen = {
             NewIssue: self._act_as.issue,
+            RiskLabel: self._act_as.issue,
             NewComment: self._act_as.comment,
             NewPullRequest: self._act_as.pull_request,
             NewReview: self._act_as.pull_request,
             ReviewRequest: self._act_as.pull_request,
         }
         return request.identity or chosen[type(request.item)] or self._act_as.default
+
+
+async def _risk(
+    api: "GitHubApi", request: CreateRequest, item: RiskLabel, *, apply: bool
+) -> Created | None:
+    label = f"risk:{item.level}"
+    repository = request.repository_ref
+    path = f"/issues/{item.number}/labels"
+    labels = await api.request(
+        repository,
+        "POST" if apply else "GET",
+        path,
+        _Labels,
+        {"labels": [label]} if apply else None,
+    )
+    if labels and any(entry.name.casefold() == label for entry in labels.root):
+        return Created(
+            number=item.number,
+            url=f"https://github.com/{repository}/pull/{item.number}",
+            ref=f"{repository}#{item.number}",
+        )
+    if apply:
+        raise MandorError(ErrorCode.RESOURCE_NOT_FOUND, f"could not apply {label}")
+    return None
 
 
 def _request_for(

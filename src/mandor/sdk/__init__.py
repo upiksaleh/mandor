@@ -21,6 +21,7 @@ from mandor.sdk.code_host import (
     ReviewComment,
     ReviewRequest,
     ReviewSubmission,
+    RiskLabel,
 )
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import (
@@ -131,6 +132,7 @@ __all__ = [
     "ReviewComment",
     "ReviewRequest",
     "ReviewSubmission",
+    "RiskLabel",
     "RunReport",
     "RunRequest",
     "Runner",

@@ -30,6 +30,7 @@ from mandor.sdk.code_host import (
     Review,
     ReviewRequest,
     ReviewSubmission,
+    RiskLabel,
 )
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.runner import Runner
@@ -320,7 +321,7 @@ class ActionService:
             action, state=ActionState.SUCCEEDED, number=created.number, url=created.url
         )
         summary = f"{created.url}, which was open already" if was_there else created.url
-        pull = item if isinstance(item, NewPullRequest) else None
+        pull = item if isinstance(item, NewPullRequest | NewIssue) else None
         await self._store(action, summary, target, caller, made=pull and (pull, created))
         return action
 
@@ -371,7 +372,7 @@ class ActionService:
         target: _Target,
         caller: Caller,
         error: ErrorCode | None = None,
-        made: tuple[NewPullRequest, Created] | None = None,
+        made: tuple[NewPullRequest | NewIssue, Created] | None = None,
     ) -> None:
         operation = target.operation
         async with self._unit_of_work() as uow:
@@ -406,12 +407,25 @@ class ActionService:
         uow: UnitOfWork,
         project: Project,
         operation: Operation,
-        pull: NewPullRequest,
+        pull: NewPullRequest | NewIssue,
         created: Created,
     ) -> None:
         """Let events of a pull request lead back to the work it came from, and to its worktree."""
         provider = project.repository(operation.repository).provider
         known = await uow.work_items.find_by_ref(project.project_id, provider, created.ref)
+        if isinstance(pull, NewIssue):
+            if pull.parent and not known:
+                await uow.work_items.save(
+                    WorkItem(
+                        work_item_id=self._ids.new(IdPrefix.WORK_ITEM),
+                        project_id=project.project_id,
+                        provider=provider,
+                        external_ref=created.ref,
+                        title=pull.title,
+                        url=created.url,
+                    )
+                )
+            return
         if operation.work_item_id:
             item = await uow.work_items.find(operation.work_item_id)
             if item and known is None:
@@ -450,6 +464,8 @@ class ActionService:
 
 def _describe(item: NewItem) -> str:
     """Tell what is about to be made. A title or a text can hold anything, so leave them out."""
+    if isinstance(item, RiskLabel):
+        return f"risk:{item.level} on pull request {item.number}"
     if isinstance(item, NewReview | ReviewRequest):
         return f"{kind_of(item)} on pull request {item.number}"
     if isinstance(item, NewIssue):

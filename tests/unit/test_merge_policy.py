@@ -77,3 +77,10 @@ def test_an_empty_or_incomplete_check_list_is_not_green():
     assert decide(QUEUE, no_ci).pending
     assert decide(replace(QUEUE, checks=("missing",)), PR).pending
     assert not decide(replace(QUEUE, checks=()), no_ci).pending
+
+
+def test_bot_risk_label_cannot_let_code_through_a_docs_rule():
+    queue = replace(QUEUE, enter_when=(Condition(label="risk:low", paths=("docs/**",)),))
+    pr = replace(PR, labels=(("risk:low", "app[bot]", 1),), reviews=())
+    assert decide(queue, replace(pr, files=("docs/usage.md",))).allowed
+    assert not decide(queue, replace(pr, files=("docs/usage.md", "src/main.py"))).allowed

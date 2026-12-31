@@ -97,6 +97,14 @@ def status(ctx: typer.Context, operation: str) -> None:
         f"  workflow: {found.workflow}",
         f"  started: {found.created_at.isoformat(timespec='seconds')} by {plain(found.requester)}",
     ]
+    if found.parent_operation_id:
+        lines.append(f"  parent: {found.parent_operation_id}")
+    if status.children:
+        lines.append("  children:")
+        lines += [
+            f"    {child.operation_id}  {child.state}  {child.workflow}"
+            for child in status.children
+        ]
     if status.work_item:
         item = status.work_item
         lines.append(f"  work item: {plain(f'{item.external_ref} {item.title}')}")

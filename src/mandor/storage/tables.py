@@ -186,6 +186,9 @@ class OperationRow(Base):
     failure_message: Mapped[str | None]
     failure_retryable: Mapped[bool | None]
     work_item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.work_item_id"))
+    parent_operation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("operations.operation_id"), index=True
+    )
 
 
 class OperationEventRow(Base):
@@ -284,6 +287,10 @@ class PromptSnapshotRow(Base):
     engine: Mapped[str]
     engine_workflow: Mapped[str | None]
     engine_definition: Mapped[str | None]
+    may_start: Mapped[list[str]] = mapped_column(JSON)
+    auto_start: Mapped[bool]
+    labels: Mapped[list[str]] = mapped_column(JSON)
+    reviewers: Mapped[list[str]] = mapped_column(JSON)
 
 
 class IdempotencyKeyRow(Base):

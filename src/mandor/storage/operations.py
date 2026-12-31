@@ -144,6 +144,14 @@ class SqlOperationRepository:
         )
         return [_to_operation(row) for row in rows]
 
+    async def children_of(self, operation_id: str) -> Sequence[Operation]:
+        rows = await self._session.scalars(
+            select(OperationRow)
+            .where(OperationRow.parent_operation_id == operation_id)
+            .order_by(OperationRow.created_at, OperationRow.operation_id)
+        )
+        return [_to_operation(row) for row in rows]
+
     async def count(self, workflow: str, work_item_id: str) -> int:
         query = select(func.count()).where(
             OperationRow.workflow == workflow, OperationRow.work_item_id == work_item_id
@@ -178,6 +186,7 @@ class SqlOperationRepository:
                 "correlation_id",
                 "created_at",
                 "work_item_id",
+                "parent_operation_id",
             ):
                 values[name] = getattr(operation, name)
             await self._session.execute(insert(OperationRow).values(values))
@@ -236,6 +245,7 @@ def _to_operation(row: OperationRow) -> Operation:
         revision=row.revision,
         failure=failure,
         work_item_id=row.work_item_id,
+        parent_operation_id=row.parent_operation_id,
     )
 
 
@@ -274,7 +284,13 @@ class SqlSnapshotRepository:
             return None
         values = {field.name: getattr(row, field.name) for field in fields(PromptSnapshot)}
         # JSON has no tuples.
-        values.update(command=tuple(row.command), env=tuple(row.env))
+        values.update(
+            command=tuple(row.command),
+            env=tuple(row.env),
+            may_start=tuple(row.may_start),
+            labels=tuple(row.labels),
+            reviewers=tuple(row.reviewers),
+        )
         return PromptSnapshot(**values)
 
 

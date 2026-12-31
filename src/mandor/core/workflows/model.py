@@ -53,6 +53,7 @@ class Trigger:
     label: str | None
     """Only for an event that adds one."""
     inputs: Mapping[str, str]
+    auto_start: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +75,7 @@ class WorkflowRule:
     """How often events may start it for the same work item."""
     engine_workflow: EngineWorkflow | None = None
     trigger: Trigger | None = None
+    may_start: tuple[str, ...] = ()
 
     @property
     def warnings(self) -> tuple[str, ...]:

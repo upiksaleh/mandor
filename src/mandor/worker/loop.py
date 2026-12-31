@@ -235,7 +235,9 @@ class Worker:
             base_commit=base,
             prompt=snapshot.prompt,
             command=snapshot.command,
-            env=snapshot.env,
+            env=(*snapshot.env, f"TRIAGE_AUTO_START={int(snapshot.auto_start)}")
+            if snapshot.engine_workflow == "triage"
+            else snapshot.env,
             timeout_seconds=snapshot.timeout_minutes * 60,
             workflow=snapshot.engine_workflow,
             definition=snapshot.engine_definition,
