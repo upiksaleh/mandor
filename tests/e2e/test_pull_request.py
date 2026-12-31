@@ -659,22 +659,36 @@ def test_approved_split_resumes_without_duplicate_issues(installation: Installat
         "mandor-split",
         dict(issues=[dict(title=x, body="Add " + x) for x in ("CSV", "PDF")]),
     )
-    op = installation.run(
-        "workflow",
-        "run",
-        "split-issue",
-        "--project",
-        "example",
-        "--input",
-        "issue=owner/app#12",
-        "--input",
-        "title=Export",
-        "--input",
-        "body=CSV and PDF",
-    ).strip()
-    installation.start_worker()
+    folder = installation.folder
+    config = CONFIG.replace("app.pem", "app.pem\n      events: poll").replace(
+        "  example:", "  example:\n    operators: [github:ada]"
+    )
+    (folder / "mandor.yaml").write_text(config)
+    installation.add_trigger("triage")
+    rule = folder / ".mandor/workflow-rules/triage.yaml"
+    rule.write_text(
+        rule.read_text()
+        .replace("auto_start: false", "auto_start: true")
+        .replace("split-issue", "divide")
+    )
+    rules = rule.parent
+    (rules / "divide.yaml").write_text((rules / "split-issue.yaml").read_text())
+    _answer(
+        installation,
+        "mandor",
+        dict(workflow="divide", labels=[], reviewers=[], size="large", questions=[]),
+    )
+    installation.start_polling()
+    github.add_issue("owner/app", Access("ada"), title="Export", body="CSV and PDF")
+    installation.wait_until(lambda: ("owner/app", 13) in github.comments)
+    [comment] = github.comments["owner/app", 13]
+    assert "/mandor run divide" in comment["body"]
+    assert len(installation.run("operation", "list").splitlines()) == 1
+    github.comment("owner/app", 13, "ada", "/mandor run divide")
     approval = _wait_for_approval(installation)
-    assert len(github.items["owner/app"]) == 12
+    op = installation.run("operation", "list").split()[0]
+    assert "  parent:" not in installation.run("operation", "status", op)
+    assert len(github.items["owner/app"]) == 13
     path = ("POST", "/repos/owner/app/issues")
 
     def refuse_next() -> None:
@@ -685,14 +699,54 @@ def test_approved_split_resumes_without_duplicate_issues(installation: Installat
     shown = installation.run("approval", "approve", approval, "--yes")
     assert "CSV" in shown and "PDF" in shown
     installation.status_when(op, "failed")
-    assert len(github.items["owner/app"]) == 13
+    assert len(github.items["owner/app"]) == 14
     del github.answers[path]
     installation.run("operation", "resume", op)
     status = installation.status_when(op, "succeeded")
     assert status.count("  issue-to-pr") == 2
     issues = github.items["owner/app"]
-    assert [i["title"] for i in issues[12:]] == ["CSV", "PDF"]
-    assert all(i["parent_issue_id"] == issues[11]["id"] for i in issues[12:])
+    assert [i["title"] for i in issues[13:]] == ["CSV", "PDF"]
+    assert all(i["parent_issue_id"] == issues[12]["id"] for i in issues[13:])
     children = [line.split()[0] for line in status.splitlines() if line.endswith("  issue-to-pr")]
-    for number, child in enumerate(children, 13):
+    for number, child in enumerate(children, 14):
         assert f"work item: owner/app#{number} " in installation.run("operation", "status", child)
+
+
+def test_retrospective_waits_before_editing_the_prompt(installation: Installation) -> None:
+    folder = installation.folder
+    prompts = installation.clone / ".mandor/prompts"
+    prompts.mkdir(parents=True)
+    (prompts / "example.md").write_text("First version\n")
+    _git(installation.clone, "add", ".mandor")
+    _git(installation.clone, "commit", "-m", "docs: add prompt")
+    _git(installation.clone, "push", "origin", "main")
+    profile = folder / ".mandor/agent-profiles/mandor-retrospective.yaml"
+    propose = (
+        "import sys; assert 'Missing inputs' in sys.stdin.read(); print('Name required inputs')"
+    )
+    change = (
+        "from pathlib import Path; import sys; assert 'Name required inputs' in sys.stdin.read(); "
+        "Path('.mandor/prompts/example.md').write_text('Name required inputs')"
+    )
+    for file, script in ((profile, propose), (profile.with_name("developer.yaml"), change)):
+        command = json.dumps([sys.executable, "-c", script])
+        file.write_text(f"version: 2\nclient: command\ncommand: {command}\ntimeout_minutes: 1\n")
+    op = installation.run(
+        "workflow",
+        "run",
+        "retrospective",
+        "--project",
+        "example",
+        "--input",
+        "findings=Missing inputs",
+    ).strip()
+    installation.start_worker()
+    status = installation.status_when(op, "awaiting_approval")
+    assert "Name required inputs" in status
+    assert len(installation.github.items["owner/app"]) == 12
+    installation.run("approval", "approve", _wait_for_approval(installation), "--yes")
+    assert "pull request:" in installation.status_when(op, "succeeded")
+    assert (
+        _git(installation.origin, "show", f"mandor/{op}:.mandor/prompts/example.md")
+        == "Name required inputs"
+    )

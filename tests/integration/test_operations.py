@@ -322,3 +322,13 @@ def test_unknown_operation_is_reported(ready: Path, command: tuple[str, str]) ->
 )
 def test_malformed_option_is_a_usage_error(ready: Path, arguments: tuple[str, ...]) -> None:
     assert _invoke(ready, "workflow", "run", "implement", *arguments).exit_code == 2
+
+
+@pytest.mark.parametrize("field", ["issue", "title", "body"])
+def test_triage_needs_all_issue_fields(ready: Path, field: str) -> None:
+    inputs = {"issue": "owner/app#12", "title": "Example", "body": "Text"}
+    del inputs[field]
+    with pytest.raises(MandorError) as caught:
+        _handle(ready, replace(COMMAND, workflow="triage", inputs=inputs))
+    assert caught.value.code == ErrorCode.PROMPT_CONTEXT_INCOMPLETE
+    assert caught.value.details["fields"] == [field]

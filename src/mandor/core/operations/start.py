@@ -105,8 +105,11 @@ class OperationStart:
                 or parent.state is not OperationState.RUNNING
                 or parent.parent_operation_id
                 or not policy
-                or (policy.engine_workflow == "triage" and not policy.auto_start)
                 or command.workflow not in policy.may_start
+                or (
+                    policy.engine_workflow == "triage"
+                    and (not policy.auto_start or definitions.workflow(command.workflow).may_start)
+                )
                 or command.project not in (None, parent.project)
                 or command.repository not in (None, parent.repository)
                 or len(await uow.operations.children_of(parent.operation_id)) >= 10
@@ -165,6 +168,9 @@ class OperationStart:
         snapshot = _snapshot(
             change.operation, definitions, rule, profile, target, inputs, resources
         )
+        if snapshot.engine_workflow == "triage":
+            manual = [name for name in rule.may_start if definitions.workflow(name).may_start]
+            snapshot = replace(snapshot, env=(*snapshot.env, "TRIAGE_MANUAL=" + ",".join(manual)))
         snapshot = replace(
             snapshot,
             may_start=rule.may_start,

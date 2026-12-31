@@ -703,7 +703,8 @@ def test_repeated_review_steps_recover_lost_responses(site: Site, operation: str
 
 
 def test_risk_assessment_labels_a_pull_once(site: Site, operation: str) -> None:
-    site.github.add_issue("owner/app", Access("reporter"))
+    _git(site.clone, "push", "origin", "HEAD:refs/heads/topic")
+    site.github.add_pull("owner/app", "topic")
     args = ("github", "risk", "2")
     answer = '{"level":"low","reasons":["docs only"]}'
     assert site.invoke(*args, stdin='{"level":"safe","reasons":[]}').exit_code == 2

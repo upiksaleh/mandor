@@ -204,6 +204,7 @@ class FakeGitHub:
         number = len(self.items.setdefault(repository, [])) + 1
         issue = {
             **example("issue"),
+            "id": 10000 + number,
             "number": number,
             "html_url": f"https://github.com/{repository}/issues/{number}",
             "repository_url": f"https://api.github.com/repos/{repository}",
@@ -490,7 +491,12 @@ class FakeGitHub:
         match kind, rest:
             case "issues", []:
                 labels = [{**example("label"), "name": name} for name in body["labels"]]
-                return self.add_issue(repository, access, **{**body, "labels": labels})
+                return self.add_issue(
+                    repository,
+                    access,
+                    author_association="NONE" if access.login.endswith("[bot]") else "COLLABORATOR",
+                    **{**body, "labels": labels},
+                )
             case "issues", [number, "comments"] if int(number) <= len(items):
                 place = f"https://github.com/{repository}/issues/{number}"
                 comment = {

@@ -678,3 +678,38 @@ def test_a_reviewer_cannot_rewrite_even_an_untracked_file(site: Site) -> None:
     result = site.invoke("review", "--by", "one", "--need", "all", stdin="Look")
     assert result.exit_code == 1
     assert "reviewer changed the worktree: result" in result.stderr
+
+
+def test_triage_checks_the_original_workflows_labels_and_reviewers(site: Site) -> None:
+    site.end()
+    rule = site.folder / ".mandor/workflow-rules/implement.yaml"
+    rule.write_text(rule.read_text() + "may_start: [feature]\n")
+    site.config_file.write_text(
+        CONFIG
+        + """
+resources:
+  desired:
+    - {provider: github, kind: label, project: example, name: good-first,
+       spec: {color: "112233", description: Ready}}
+"""
+    )
+    site.begin()
+    rule.write_text(rule.read_text().replace("feature", "implement"))
+    site.config_file.write_text(CONFIG)
+    valid = dict(
+        workflow="feature",
+        labels=["good-first"],
+        reviewers=["reviewer"],
+        size="small",
+        questions=[],
+    )
+    site.agent("claude", _claude(structured_output=valid))
+    assert json.loads(site.ask("mandor")) == valid
+    for field, wrong in (
+        ("workflow", "implement"),
+        ("labels", ["good_first"]),
+        ("reviewers", ["developer"]),
+    ):
+        site.agent("claude", _claude(structured_output={**valid, field: wrong}))
+        assert f"answer.{field}" in site.refused("RUNNER_EXECUTION_FAILED", "mandor")
+    assert len(site.asked()) == 7

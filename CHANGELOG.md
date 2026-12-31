@@ -19,6 +19,9 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 
 ### Added
 
+- [Triage, split issues and propose prompt improvements](docs/operations/let-ai-decide.md)
+  with the new example workflows. Risk labels in merge conditions require paths.
+
 - Workflows can respond to newly opened GitHub issues and start child workflows from their
   `may_start` list. See the parent and children with `mandor operation status`.
 

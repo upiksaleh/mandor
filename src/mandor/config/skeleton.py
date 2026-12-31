@@ -83,7 +83,7 @@ DEFINITIONS = {
 version: 2
 client: claude-code
 model: haiku
-args: [--permission-mode, plan]
+args: [--permission-mode, plan, --tools, Read, --disallowedTools, "mcp__*"]
 output: triage
 timeout_minutes: 10
 instructions: |
@@ -145,7 +145,7 @@ steps:
       summary = [f"Suggested workflow: `{workflow}`", f"Size: {answer['size']}"]
       for field in ("labels", "reviewers", "questions"):
           summary.append(field.title() + ": " + (", ".join(answer[field]) or "none"))
-      if auto and workflow != "split-issue":
+      if auto and workflow not in os.environ["TRIAGE_MANUAL"].split(","):
           args = ["--input", "issue="+issue, "--input", "title="+title, "--input", "body="+body]
           if workflow == "implement":
               args = ["--input", "task="+title+"\n\n"+body]
@@ -169,7 +169,7 @@ may_start: [issue-to-pr]
 version: 2
 client: claude-code
 model: haiku
-args: [--permission-mode, plan]
+args: [--permission-mode, plan, --tools, Read, --disallowedTools, "mcp__*"]
 output: split
 timeout_minutes: 10
 instructions: |
@@ -251,7 +251,7 @@ Repository: {{ repository.name }}
 version: 2
 client: claude-code
 model: haiku
-args: [--permission-mode, plan]
+args: [--permission-mode, plan, --tools, Read, --disallowedTools, "mcp__*"]
 timeout_minutes: 10
 instructions: |
   Only propose prompt changes. Do not edit files, approve work, or run commands.
@@ -757,6 +757,7 @@ steps:
     type: shell
     strict: true
     timeout: 3900
+    capture: true
     output_format: json
     env: {REQUEST: "{{ inputs.mandor_prompt }}"}
     run: |
