@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
         "feature: prompt implement, role developer\n"
         "implement: prompt implement, role developer\n"
         "issue-to-pr: prompt issue, role developer\n"
+        "revise-pr: prompt review, role developer\n"
     )
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
     assert "  engine: builtin\n" in shown
@@ -68,7 +70,10 @@ def test_missing_folder_means_no_workflows(config_file: Path) -> None:
         (WORKFLOW, "prompt: implement", "prompt: absent", "WORKFLOW_INVALID", "prompts/absent.md"),
         (WORKFLOW, "role: developer", "rule: developer", "WORKFLOW_INVALID", "rule: unknown key"),
         (WORKFLOW, "version: 1", "version: 2", "WORKFLOW_INVALID", "version"),
-        (WORKFLOW, "approval: none", "approval: later", "WORKFLOW_INVALID", "approval"),
+        (WORKFLOW, "role: developer", "role: developer\napproval: later", "WORKFLOW_INVALID",
+         "approval"),
+        (WORKFLOW, "role: developer", "role: developer\nmax_runs: 0", "WORKFLOW_INVALID",
+         "max_runs"),
         (WORKFLOW, "engine: builtin", "engine: other", "WORKFLOW_INVALID",
          "engine: other is not supported"),
         (WORKFLOW, "engine: builtin", "workflow: feature", "WORKFLOW_INVALID",
@@ -76,7 +81,7 @@ def test_missing_folder_means_no_workflows(config_file: Path) -> None:
         (FEATURE, "workflow: feature", "workflow: ../feature", "WORKFLOW_INVALID", "workflow: "),
         (PROFILE, "env:", "env:\n  - MANDOR_X=1", "CONFIG_INVALID", "env.0"),
         (PROFILE, "env:", "env:\n  - mandor_token", "CONFIG_INVALID", "env.0"),
-        (WORKFLOW, "approval: none", "approval: none\ntrigger: {event: github.issues.labeled}",
+        (WORKFLOW, "role: developer", "role: developer\ntrigger: {event: github.issues.labeled}",
          "WORKFLOW_INVALID", "trigger.label"),
         ("agent-profiles/codex.yaml", "[codex, exec, --sandbox, workspace-write]", "codex exec",
          "CONFIG_INVALID", "command"),
@@ -99,9 +104,10 @@ def test_mistake_is_reported_with_its_file(
 TASK = "task: '{{ work_item.title }}'"
 
 
-def _add_trigger(config_file: Path, event: str, label: str, inputs: str) -> Path:
-    trigger = f"trigger: {{event: {event}, label: '{label}', input: {{{inputs}}}}}"
-    return _edit(config_file, WORKFLOW, "approval: none", f"approval: none\n{trigger}")
+def _add_trigger(config_file: Path, event: str, label: str | None, inputs: str) -> Path:
+    named = "" if label is None else f"label: '{label}', "
+    trigger = f"trigger: {{event: {event}, {named}input: {{{inputs}}}}}"
+    return _edit(config_file, WORKFLOW, "role: developer", f"role: developer\n{trigger}")
 
 
 def test_trigger_of_the_example_only_has_to_be_uncommented(initialized: Path) -> None:
@@ -123,13 +129,52 @@ def test_trigger_is_shown(initialized: Path) -> None:
     assert "implement: prompt implement, role developer, on label needs:plan\n" in listed
     shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
     assert "  trigger: github.issues.labeled, label needs:plan\n" in shown
+    assert "  max runs: 5 for the same issue or pull request\n" in shown
+
+
+def test_whoever_waits_for_strangers_is_told_what_that_means(initialized: Path) -> None:
+    def approval() -> str:
+        shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
+        return shown.split("  approval: ")[1].splitlines()[0]
+
+    assert approval() == "none"
+    path = _add_trigger(initialized, "github.issues.labeled", "x", TASK)
+    assert approval() == "untrusted"
+    assert "warning" not in _invoke(initialized, "config", "validate").stdout
+    path.write_text(f"{path.read_text()}approval: none\n")
+    assert approval() == "none"
+    warned = _invoke(initialized, "config", "validate")
+    assert warned.exit_code == 0
+    [warning] = [line for line in warned.stdout.splitlines() if line.startswith("warning")]
+    assert warning.startswith("warning: workflow implement: with `approval: none`, the agent also ")
+
+
+REVIEWED = "github.pull_request.changes_requested"
+
+
+def test_trigger_of_a_review_knows_what_the_reviewer_wrote(initialized: Path) -> None:
+    review = "{{ work_item.title }} {{ review.author }} {{ review.body }} {{ review.comments }}"
+    _add_trigger(initialized, REVIEWED, None, f"task: '{review}'")
+    result = _invoke(initialized, "config", "validate")
+    assert (result.exit_code, result.stderr) == (0, "")
+    listed = _invoke(initialized, "workflow", "list").stdout
+    assert f"implement: prompt implement, role developer, on {REVIEWED}\n" in listed
+    shown = _invoke(initialized, "workflow", "inspect", "implement").stdout
+    assert f"  trigger: {REVIEWED}\n" in shown
 
 
 @pytest.mark.parametrize(
     ("event", "label", "inputs", "reason"),
     [
         ("github.issues.opened", "x", TASK, "github.issues.opened is not supported; known events: "
-         "github.issues.labeled"),
+         f"github.issues.labeled, {REVIEWED}"),
+        ("github.issues.labeled", None, TASK,
+         "trigger.label: Field required, because github.issues.labeled adds a label"),
+        (REVIEWED, "x", TASK, f"trigger.label: {REVIEWED} adds no label, so remove this line"),
+        ("github.issues.labeled", "x", "task: '{{ review.body }}'",
+         "trigger.input.task: unknown variable review"),
+        (REVIEWED, None, "task: '{{ review.text }}'",
+         "trigger.input.task: line 1: unknown variable review.text"),
         ("github.issues.labeled", "", TASK, "trigger.label: "),
         ("github.issues.labeled", "x", "", "trigger.input: prompt implement requires task"),
         ("github.issues.labeled", "x", f"{TASK}, tusk: x",
@@ -142,11 +187,79 @@ def test_trigger_is_shown(initialized: Path) -> None:
     ],
 )  # fmt: skip
 def test_trigger_that_could_never_work_is_refused(
-    initialized: Path, event: str, label: str, inputs: str, reason: str
+    initialized: Path, event: str, label: str | None, inputs: str, reason: str
 ) -> None:
     path = _add_trigger(initialized, event, label, inputs)
     result = _invoke(initialized, "config", "validate")
     assert result.stderr.startswith(f"WORKFLOW_INVALID: {path}: ")
+    assert reason in result.stderr
+
+
+ASKING = "version: 2\nclient: claude-code\ntimeout_minutes: 60\n"
+
+
+def _write(config_file: Path, name: str, text: str) -> Path:
+    path = config_file.parent / ".mandor" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        (ASKING.replace("claude-code", "gemini"),
+         "client: gemini is not supported; known clients: claude-code, codex, command"),
+        (f"{ASKING}output: absent\n", "output: there is no schemas/absent.json"),
+        (f"{ASKING}command: [claude]\n", "command: only for client command"),
+        (f"{ASKING}efort: high\n", "efort: unknown key"),
+        (f"{ASKING}env: [MANDOR_X]\n", "env.0: variables of mandor itself are never passed on"),
+        (ASKING.replace("60", "0"), "timeout_minutes: "),
+        (ASKING.replace("client: claude-code\n", ""), "client: Field required"),
+        (ASKING.replace("version: 2", "version: 3"), "version: "),
+        (f"{ASKING}session: {{}}\n", "session.reuse_within: Field required"),
+        (f"{ASKING}session: {{reuse_within: 55}}\n", "session.reuse_within: "),
+        (f"{ASKING}session: {{reuse_within: 0m}}\n", "session.reuse_within: "),
+        (f"{ASKING}session: {{reuse_within: 1h, when_expired: ask}}\n", "session.when_expired: "),
+        (ASKING.replace("claude-code", "command\ncommand: [x]\nsession: {reuse_within: 1h}"),
+         "session: client command remembers nothing to go on with"),
+    ],
+)  # fmt: skip
+def test_mistake_in_a_profile_for_steps_is_reported(
+    initialized: Path, text: str, reason: str
+) -> None:
+    path = _write(initialized, "agent-profiles/writer.yaml", text)
+    result = _invoke(initialized, "config", "validate")
+    assert result.stderr.startswith(f"CONFIG_INVALID: {path}: ")
+    assert reason in result.stderr
+
+
+def test_own_schema_can_be_used_like_the_one_of_mandor(initialized: Path) -> None:
+    _write(initialized, "agent-profiles/reviewer.yaml", f"{ASKING}output: review\n")
+    _write(initialized, "agent-profiles/judge.yaml", f"{ASKING}output: risk\n")
+    schema = {"type": "object", "properties": {"level": {"type": "string"}}}
+    _write(initialized, "schemas/risk.json", json.dumps(schema))
+    result = _invoke(initialized, "config", "validate")
+    assert (result.exit_code, result.stderr) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "reason"),
+    [
+        ("review", "{}", "mandor uses this name itself; choose another one"),
+        ("text", "{}", "mandor uses this name itself; choose another one"),
+        ("risk", '{"type": }', "not valid JSON at line 1"),
+        ("risk", '{"type": "string"}', "type must be object, or some agents refuse it"),
+        ("risk", '{"type": "object", "oneOf": []}', "oneOf is not supported"),
+        ("Risk", "{}", "lowercase letters, digits, and hyphens"),
+    ],
+)
+def test_schema_that_does_not_work_is_reported(
+    initialized: Path, name: str, text: str, reason: str
+) -> None:
+    path = _write(initialized, f"schemas/{name}.json", text)
+    result = _invoke(initialized, "config", "validate")
+    assert result.stderr.startswith(f"CONFIG_INVALID: {path}: ")
     assert reason in result.stderr
 
 
@@ -234,8 +347,15 @@ def test_gate_and_branches_are_shown(initialized: Path) -> None:
     assert shown.endswith("  step a: if\n    step check: gate, waits for approval\n")
 
 
-def test_prompt_step_without_a_timeout_is_a_warning(initialized: Path) -> None:
-    _speckit(initialized, INPUTS, "{id: a, type: prompt, integration: claude}")
+@pytest.mark.parametrize(
+    "step",
+    [
+        "{id: a, type: prompt, integration: claude}",
+        "{id: a, type: shell, run: echo x | mandor agent run writer}",
+    ],
+)
+def test_step_of_an_agent_without_a_timeout_is_a_warning(initialized: Path, step: str) -> None:
+    _speckit(initialized, INPUTS, step)
     result = _invoke(initialized, "config", "validate")
     assert result.exit_code == 0
     assert "step a: has no timeout, so Spec Kit stops it after 300 seconds" in result.stdout

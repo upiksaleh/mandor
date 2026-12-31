@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from places import RULES
 from typer.testing import CliRunner
 
 from mandor.app import Container
@@ -20,6 +21,7 @@ from mandor.core.clock import SystemClock
 from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import Operation
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
+from mandor.plugins.local_runner.runner import LocalRunner
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -106,7 +108,10 @@ def _claim(config_file: Path, days: float = 0) -> bool:
 
     async def use(unit_of_work: UnitOfWorkFactory) -> bool:
         clock, ids = LaterClock(days), RandomIdGenerator()
-        leases = OperationLeases(unit_of_work, clock, ids, requester="worker", runner="local")
+        runner = LocalRunner(config_file.parent / "var", os.environ)
+        leases = OperationLeases(
+            unit_of_work, clock, ids, requester="worker", runner=runner, rules=RULES
+        )
         return await leases.claim() is not None
 
     return _with_database(config_file, use)
@@ -118,7 +123,7 @@ def ready(tmp_path: Path) -> Path:
     _run(path, "init")
     path.write_text(CONFIG)
     rule = tmp_path / ".mandor" / "workflow-rules" / "implement.yaml"
-    rule.write_text(rule.read_text().replace("approval: none", "approval: before_run"))
+    rule.write_text(rule.read_text() + "approval: before_run\n")
     _run(path, "db", "migrate")
     _run(path, "agent", "register", "claude", "--client", "claude-code")
     return path

@@ -26,12 +26,20 @@ A test enforces the table. It keeps two promises:
 
 1. `mandor workflow run`, or an event, calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
 2. The operation is `queued`, or `awaiting_approval` until somebody decides.
-3. The worker claims it with a lease and asks the runner for a git worktree. When agents run as a system user of their own, the worktree belongs to a repository of that user, and mandor only reaches it through commands it runs as that user.
+3. The worker claims it with a lease and asks the runner for a git worktree. Operations for the same work item share one, so they run one after the other, and it is only removed once the work item is closed and nothing in it would be lost. When agents run as a system user of their own, the worktree belongs to a repository of that user, and mandor only reaches it through commands it runs as that user.
 4. The workflow engine works in that worktree. It ends, fails, or returns a gate, which makes the operation wait for approval again.
 5. The worker stores the outcome. A worker that dies leaves its lease behind, and the next one cleans up.
 6. `mandor operation publish`, or a step of the workflow, hands the worktree to a publisher, which commits and pushes it as a branch.
 
 Every step writes an audit record in the transaction that changes the state. `mandor audit show` prints them, starting with the event that asked for the operation if there was one.
+
+## The life of a turn
+
+1. A step of a workflow runs `mandor agent run`. `TurnService` finds the operation, its worktree, and the profile, and renders the prompt.
+2. In one transaction it chooses a session and stores the turn. A session belongs to a profile in a worktree. It is used again while it is young enough, the profile is still the same, and no other turn is using it.
+3. The agent client, which is a plugin, builds the command. The agent runs in a process group of its own, so the worker can end it even when nobody else is left.
+4. While the agent works, the client looks for the name of its session in every line, and mandor stores it at once. A step that runs out of time is killed, and could not store anything any more.
+5. The client finds the answer. mandor checks its form and asks once more if it is wrong. An agent that no longer knows its session gets the whole question again in a new one.
 
 ## The life of a request of an agent
 
@@ -57,7 +65,7 @@ Every step writes an audit record in the transaction that changes the state. `ma
 
 ## The life of an event
 
-1. The server hands a request to an event source, which is a plugin. The source checks that the request is genuine and translates it.
+1. The server hands a request to an event source, which is a plugin. The source checks that the request is genuine and translates it. Or the server asks the source every 30 seconds what is new. How far it has read is stored in the same transaction as the events, so nothing is lost or counted twice.
 2. `EventService` finds the project that uses the repository and stores the event together with its work item. Only then does the server answer.
-3. The worker takes the oldest waiting event, also while an agent works. For each workflow whose trigger fits it calls `OperationStart`, with an idempotency key made of the event and the workflow. So a worker that dies in between starts nothing twice.
+3. The worker takes the oldest waiting event, also while an agent works. For each workflow whose trigger fits it calls `OperationStart`, with an idempotency key made of the event and the workflow. So a worker that dies in between starts nothing twice. When the workflow has run too often for the same work item, `ActionService` says so there, once.
 4. What came of it is stored with the event. `mandor event list` prints it.

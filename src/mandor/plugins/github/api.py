@@ -111,18 +111,19 @@ class GitHubApi:
         )
         self._clients: dict[str, GitHub[Any]] = {}
         self._limited_until: datetime | None = None
+        self._login: str | None = None
 
     async def login(self) -> str:
         """Return the name GitHub shows as the author of what this identity does."""
-        if self._app:
+        if self._login is None and self._app:
             app = await self._send(self._client, "GET", "/app", _App)
-            if app:
-                return f"{app.slug}[bot]"
-        else:
+            self._login = f"{app.slug}[bot]" if app else None
+        elif self._login is None:
             user = await self._send(self._client, "GET", "/user", _User)
-            if user:
-                return user.login
-        raise no_actor("GitHub does not know who the credential belongs to")
+            self._login = user.login if user else None
+        if self._login is None:
+            raise no_actor("GitHub does not know who the credential belongs to")
+        return self._login
 
     async def author(self, repository: str) -> tuple[str, str]:
         """Return the name and email address that link a commit to this identity on GitHub."""
@@ -173,8 +174,9 @@ class GitHubApi:
         **params: str,
     ) -> AsyncGenerator[Entry]:
         """Go through a list, and only ask for as much of it as somebody reads."""
+        size = int(params.setdefault("per_page", str(_PAGE)))
         for number in count(1):
-            asked = {**params, "per_page": _PAGE, "page": number}
+            asked = {**params, "page": number}
             found = await self.request(repository, "GET", path, page, params=asked)
             if found is None:
                 raise MandorError(
@@ -182,7 +184,7 @@ class GitHubApi:
                 )
             for entry in found.root:
                 yield entry
-            if len(found.root) < _PAGE:
+            if len(found.root) < size:
                 return
 
     async def _signed_in(self, repository: str) -> GitHub[Any]:
@@ -228,7 +230,7 @@ class GitHubApi:
         body: Mapping[str, object] | None = None,
         params: Mapping[str, str | int] | None = None,
     ) -> Answer | None:
-        if self._limited_until:
+        if self._limited_until and datetime.now(UTC) < self._limited_until:
             # GitHub may ban whoever goes on asking.
             raise _limited(self._limited_until)
         try:

@@ -1,7 +1,8 @@
-"""From an issue on GitHub to a pull request, with every process a user would run."""
+"""From an issue on GitHub to a pull request and its revisions, with every process a user runs."""
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import shutil
@@ -44,24 +45,41 @@ projects:
         role: developer
 """
 
-# Plans, writes a bug, and corrects it when a review mentions it.
+# Plans, writes a bug, corrects it when a review mentions it, and later does what is asked for.
 CLAUDE = """\
 #!{python}
-import pathlib, sys
-prompt, result = sys.argv[2], pathlib.Path("result")
+import json, os, pathlib, re, sys
+arguments, result = sys.argv[1:], pathlib.Path("result")
+reports = "json" in arguments
+prompt = sys.stdin.read() if reports else arguments[1]
 with pathlib.Path({calls!r}).open("a") as calls:
-    calls.write(prompt.splitlines()[0] + "\\n")
+    calls.write(json.dumps(["claude", arguments[-2:], os.getcwd(), prompt]) + "\\n")
+answer = "Done."
 if "write a short plan" in prompt:
-    print(pathlib.Path({plan!r}).read_text())
+    answer = pathlib.Path({plan!r}).read_text()
+elif wish := re.search("Write (.+) instead", prompt):
+    result.write_text(f"fixed: {{wish[1]}}")
+    answer = f"It says {{wish[1]}} now.\\n\\nCommit: fix: say {{wish[1]}}"
 else:
     result.write_text("fixed" if "result:1 is wrong" in prompt else "wrong")
+report = {{"type": "result", "is_error": False, "result": answer, "session_id": arguments[-1]}}
+print(json.dumps(report) if reports else answer)
 """
 CODEX = """\
 #!{python}
-import pathlib
-result = pathlib.Path("result").read_text()
-print("result:1 is", result)
-print("VERDICT:", "APPROVED" if result == "fixed" else "NOT YET")
+import json, os, pathlib, sys
+prompt, result = sys.stdin.read(), pathlib.Path("result").read_text()
+with pathlib.Path({calls!r}).open("a") as calls:
+    calls.write(json.dumps(["codex", sys.argv[-3:], os.getcwd(), prompt]) + "\\n")
+is_fine, finding = result.startswith("fixed"), {{"file": "result", "line": 1, "severity": "high"}}
+review = {{
+    "verdict": "approve" if is_fine else "request_changes",
+    "summary": f"It is {{result}}.",
+    "findings": [] if is_fine else [{{**finding, "text": f"result:1 is {{result}}"}}],
+}}
+print(json.dumps({{"type": "thread.started", "thread_id": "thread-1"}}))
+message = {{"type": "agent_message", "text": json.dumps(review)}}
+print(json.dumps({{"type": "item.completed", "item": message}}))
 """
 
 PLAN = """\
@@ -103,7 +121,7 @@ class Installation:
         self.github = github
         self.clone = folder / "clone"
         self.origin = folder / "github" / "owner" / "app.git"
-        self.workers: list[subprocess.Popen[bytes]] = []
+        self.processes: list[subprocess.Popen[bytes]] = []
 
     def run(self, *arguments: str) -> str:
         command = [self.folder / "tools" / "mandor", *arguments]
@@ -111,11 +129,14 @@ class Installation:
         assert (done.returncode, done.stderr) == (0, "")
         return done.stdout
 
+    def start(self, *arguments: str) -> subprocess.Popen[bytes]:
+        command = [self.folder / "tools" / "mandor", *arguments]
+        process = subprocess.Popen(command, cwd=self.folder, stderr=subprocess.DEVNULL)
+        self.processes.append(process)
+        return process
+
     def start_worker(self) -> subprocess.Popen[bytes]:
-        command = [self.folder / "tools" / "mandor", "worker", "run"]
-        worker = subprocess.Popen(command, cwd=self.folder, stderr=subprocess.DEVNULL)
-        self.workers.append(worker)
-        return worker
+        return self.start("worker", "run")
 
     def status_when(self, operation: str, state: str) -> str:
         deadline = time.monotonic() + 60
@@ -127,9 +148,35 @@ class Installation:
             assert time.monotonic() < deadline, status
             time.sleep(0.2)
 
-    def calls(self) -> list[str]:
+    def wait_until(self, condition: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + 60
+        while not condition():
+            assert time.monotonic() < deadline, self.run("event", "list")
+            time.sleep(0.2)
+
+    def calls(self) -> list[tuple[str, list[str], str, str]]:
+        """Return who was asked, the end of the command, the folder, and the prompt."""
         file = self.folder / "calls"
-        return file.read_text().splitlines() if file.exists() else []
+        lines = file.read_text().splitlines() if file.exists() else []
+        return [tuple(json.loads(line)) for line in lines]  # pyright: ignore[reportReturnType]
+
+    def steps(self) -> list[str]:
+        """Name what the agents were asked for, oldest first."""
+        known = {
+            "write a short plan": "plan",
+            "as the approved plan says": "work",
+            "Review the uncommitted changes": "review",
+            "Correct what this review": "fix",
+            "A reviewer asks for changes": "revise",
+        }
+        prompts = [prompt for *_, prompt in self.calls()]
+        return [name for prompt in prompts for text, name in known.items() if text in prompt]
+
+    def add_trigger(self, workflow: str) -> None:
+        """Do what the example files say about their trigger."""
+        rule = self.folder / ".mandor" / "workflow-rules" / f"{workflow}.yaml"
+        head, trigger = rule.read_text().split("# trigger:")
+        rule.write_text(f"{head}trigger:{trigger.replace('\n# ', '\n')}")
 
 
 @pytest.fixture
@@ -175,9 +222,9 @@ def installation(
     installation.run("db", "migrate")
     installation.run("agent", "register", "claude", "--client", "claude-code")
     yield installation
-    for worker in installation.workers:
-        worker.terminate()
-        worker.wait(timeout=30)
+    for process in installation.processes:
+        process.terminate()
+        process.wait(timeout=30)
 
 
 def _deliver(address: str) -> int:
@@ -202,13 +249,17 @@ def test_label_becomes_a_pull_request_with_the_approved_name(
     installation: Installation, github: Any, start_server: Any
 ) -> None:
     folder = installation.folder
-    rule = folder / ".mandor" / "workflow-rules" / "issue-to-pr.yaml"
-    head, trigger = rule.read_text().split("# trigger:")
-    rule.write_text(f"{head}trigger:{trigger.replace('\n# ', '\n')}")
+    installation.add_trigger("issue-to-pr")
     installation.start_worker()
     _, address = start_server(folder / "mandor.yaml", MANDOR_GITHUB_WEBHOOK_SECRET=SECRET)
     assert _deliver(address) == 202
 
+    # Somebody else wrote the issue, so no agent reads it before the operator has.
+    start = _wait_for_approval(installation)
+    assert installation.calls() == []
+    shown = installation.run("approval", "approve", start, "--yes")
+    assert "\nreason: github:reporter wrote this, and has no say in owner/app\n" in shown
+    assert "  Title: Export fails for empty lists\n" in shown
     approval = _wait_for_approval(installation)
     assert len(installation.calls()) == 1
     assert github.comments == {}
@@ -231,12 +282,12 @@ def test_label_becomes_a_pull_request_with_the_approved_name(
     assert pull["draft"] is False
     assert pull["body"].startswith("Closes #12\n\n## Plan\n\nHere is the plan.\n")
     assert "1. Handle the empty list. $(touch escaped)\n" in pull["body"]
-    assert "## Last review\n\nresult:1 is fixed\nVERDICT: APPROVED\n" in pull["body"]
+    assert "## Last review\n\nIt is fixed.\n\n" in pull["body"]
     assert _git(installation.origin, "show", "fix/12-empty-lists:result") == "fixed"
     assert _git(installation.origin, "log", "--format=%an %s", "main..fix/12-empty-lists") == (
         'Ada fix: export "empty" lists | $HOME'
     )
-    assert [call.split()[0] for call in installation.calls()] == ["Read", "Work", "Correct"]
+    assert installation.steps() == ["plan", "work", "review", "fix", "review"]
     assert not list(folder.rglob("escaped"))
 
     audit = installation.run("audit", "show", operation)
@@ -245,16 +296,81 @@ def test_label_becomes_a_pull_request_with_the_approved_name(
     assert [(step, requester) for step, requester, _ in steps] == [
         ("receive_event succeeded", "github:maintainer"),
         ("start_operation succeeded", "github:maintainer"),
+        ("decide_approval approved", operator),
+        ("run_agent succeeded", operator),
         ("run_operation awaiting_approval", operator),
         ("decide_approval approved", operator),
         ("create_comment started", operator),
         ("create_comment succeeded", operator),
+        *4 * [("run_agent succeeded", operator)],
         ("publish_operation succeeded", operator),
         ("create_pull_request started", operator),
         ("create_pull_request succeeded", operator),
         ("run_operation succeeded", operator),
     ]
     assert all("    policy: " in details for *_, details in steps)
+
+
+def test_reviews_lead_to_revisions_by_the_same_agents_in_the_same_place(
+    installation: Installation, github: Any
+) -> None:
+    """Without a webhook: mandor asks GitHub what happened there."""
+    folder = installation.folder
+    (folder / "mandor.yaml").write_text(CONFIG.replace("app.pem", "app.pem\n      events: poll"))
+    installation.add_trigger("issue-to-pr")
+    installation.add_trigger("revise-pr")
+    github.add_issue("owner/app", Access("ada"), title="Export fails")
+    installation.start("server", "run")
+    installation.start_worker()
+    asked = len(github.requests)
+    installation.wait_until(lambda: len(github.requests) > asked + 6)
+
+    github.label("owner/app", 13, "ready-dev")
+    approval = _wait_for_approval(installation)
+    shown = installation.run("approval", "approve", approval, "--yes")
+    first = shown.split("operation: ")[1].split(",")[0]
+    status = installation.status_when(first, "succeeded")
+    assert "  pull request: https://github.com/owner/app/pull/14\n" in status
+
+    for word in ("hello", "goodbye"):
+        line = {"path": "result", "line": 1, "body": f"Write {word} instead"}
+        answers = len(github.comments.get(("owner/app", 14), []))
+        github.add_review("owner/app", 14, "Almost.", line)
+        installation.wait_until(
+            lambda answers=answers: len(github.comments.get(("owner/app", 14), [])) > answers
+        )
+        operation = installation.run("operation", "list").split()[0]
+        status = installation.status_when(operation, "succeeded")
+        assert "  work item: owner/app#13 Export fails\n" in status
+        assert "    developer, continued session: " in status
+        assert "    reviewer, continued session: " in status
+        assert ", new session: " not in status
+
+    calls = installation.calls()
+    assert installation.steps() == [
+        *("plan", "work", "review", "fix", "review"),
+        *("revise", "review", "revise", "review"),
+    ]
+    # One folder, and one session for each of them, from the plan to the last revision.
+    [worktree] = {place for _, _, place, _ in calls}
+    assert worktree == str(folder / "var" / "worktrees" / "app" / "13-export-fails")
+    (how, session), *later = [options for who, options, _, _ in calls if who == "claude"]
+    assert how == "--session-id"
+    assert later == [["--resume", session]] * 4
+    _, *later = [options for who, options, _, _ in calls if who == "codex"]
+    assert later == [["resume", "thread-1", "-"]] * 3
+
+    # One pull request, whose branch got a commit for each review.
+    [pull] = [item for item in github.items["owner/app"] if "head" in item]
+    assert pull["title"] == 'fix: export "empty" lists | $HOME'
+    commits = _git(installation.origin, "log", "--format=%s", "main..fix/12-empty-lists")
+    assert commits.splitlines()[:2] == ["fix: say goodbye", "fix: say hello"]
+    assert commits.count("\n") == 2
+    assert _git(installation.origin, "show", "fix/12-empty-lists:result") == "fixed: goodbye"
+    last = github.comments["owner/app", 14][-1]
+    assert last["user"]["login"] == "octoapp[bot]"
+    assert last["body"].startswith("It says goodbye now.\n\nCommit: fix: say goodbye\n\n")
+    assert "## Last review\n\nIt is fixed: goodbye.\n" in last["body"]
 
 
 def test_plan_without_a_branch_ends_before_anybody_writes_code(

@@ -1,6 +1,6 @@
 # Turn an issue into a pull request
 
-At the end of this guide an agent plans how to solve an issue, you approve the plan, and a pull request follows that a second agent has already reviewed. You also choose who GitHub shows as the author of all that.
+At the end of this guide an agent plans how to solve an issue, you approve the plan, and a pull request follows that a second agent has already reviewed. When you ask for changes there, the agents make them. You also choose who GitHub shows as the author of all that.
 
 You need a mandor that can already [let several agents work on a task](multi-step-workflows.md), and a repository on GitHub to which you can push.
 
@@ -8,7 +8,7 @@ You need a mandor that can already [let several agents work on a task](multi-ste
 
 - **You decide twice.** The agents write code only after you approved their plan, and nobody but you merges the pull request.
 - **Others write what your agents read.** Start this only for an issue you have read.
-- **The agents have to run as you.** When they have [a user of their own](run-on-a-server.md), the steps of a workflow run as that user as well and have no access to mandor, so they cannot act on GitHub.
+- **The agents have to run as you.** When they have [a user of their own](run-on-a-server.md), the steps of a workflow run as that user as well and have no access to mandor, so they can neither ask an agent nor act on GitHub.
 
 ## Choose who mandor is
 
@@ -26,8 +26,8 @@ Whatever mandor does on GitHub, it does as one of these:
 
    | Permission | Access | What for |
    | --- | --- | --- |
-   | Issues | Read & write | Issues, comments, and labels |
-   | Pull requests | Read & write | Pull requests |
+   | Issues | Read & write | Issues, comments on them, and labels |
+   | Pull requests | Read & write | Pull requests, and all comments |
    | Contents | Read-only | To see the branches. Choose **Read & write** if the bot should also commit and push |
 
 2. In `mandor.yaml`, replace the section `plugins` with this one, and fill in the Client ID of your App:
@@ -51,6 +51,12 @@ Whatever mandor does on GitHub, it does as one of these:
    ```
 
 To try all this without an App, act as yourself. Then the section under `github` is only `act_as: {default: user}`.
+
+## Choose your agents
+
+Two files in `.mandor/agent-profiles/` say who does the work. As `mandor init` wrote them, `developer.yaml` lets Claude Code plan and write the code in a sandbox, and `reviewer.yaml` lets Codex review it without changing anything. [Every key](operations.md#agents-that-a-step-asks) can be changed there, such as the `model`.
+
+When the sandbox of Claude Code [does not work on your computer](first-run.md#steps), the developer cannot run any tests. Then read what `claude-on-host.yaml` says about working without one, and replace `args` in `developer.yaml` with `args: [--permission-mode, auto]`.
 
 ## Run it for an issue
 
@@ -116,6 +122,68 @@ If something fails on the way, correct the cause and run `mandor operation resum
 
 At the end of `.mandor/workflow-rules/issue-to-pr.yaml`, remove the `# ` in front of `trigger` and the lines below it. Then [start work with a label on GitHub](github-labels.md) from its second step on. The issue itself then provides the number, the title, and the text.
 
+## Ask for changes
+
+1. Do the same at the end of `.mandor/workflow-rules/revise-pr.yaml`. The server that waits for labels also notices reviews.
+
+2. Review the pull request on GitHub as usual, with comments on single lines if you like. Then choose **Request changes**.
+
+The developer makes the changes, the reviewer looks at them, and the pull request gets a new commit and an answer:
+
+```console
+$ mandor event list
+evt_2oj4iox6qodz  2026-12-31T03:40:18+00:00  owner/app#13  changes requested  example
+  revise-pr: op_kgy5gax6lhkm
+...
+$ mandor operation status op_kgy5gax6lhkm
+op_kgy5gax6lhkm
+  state: succeeded
+  ...
+  work item: owner/app#12 Say goodbye
+    https://github.com/owner/app/issues/12
+  pull request: https://github.com/owner/app/pull/13
+  agents:
+    developer, continued session: 58,964 tokens read (54,822 from the cache), 1,380 written
+    reviewer, continued session: 62,803 tokens read (58,228 from the cache), 826 written
+  ...
+  next: review the pull request
+```
+
+Both go on with [their sessions](operations.md#agents-that-a-step-asks), so the developer still knows why it wrote the code that way. When you take longer than `reuse_within` in the profile, they start anew and read the code again. To let them go on even after days, set `when_expired: resume`.
+
+- Reviews start this only when an owner, member, or collaborator wrote them, and only on a branch in your own repository, not in a fork.
+- It also works for a pull request that a person opened.
+- After five times for the same pull request, mandor says there that it stops. Raise `max_runs` in `revise-pr.yaml` to go on.
+- An approval on GitHub starts nothing. You merge the pull request yourself.
+
+## One worktree for everything
+
+All operations for an issue and its pull request work in the same folder, one after the other. So a revision finds what the first operation left there, and [`setup`](first-run.md#prepare-the-worktree) only runs again when somebody else changed the code. `mandor worktree list` shows the folders:
+
+```console
+$ mandor worktree list
+app/12-say-goodbye  example  owner/app#12  nothing is only there
+  /home/ada/mandor/var/worktrees/app/12-say-goodbye, last used 2026-12-31T03:48:48+00:00
+```
+
+When the issue or the pull request is closed, the worker deletes the folder a few minutes later. It never deletes what is only there, such as a commit that was not pushed, and logs a warning instead.
+
+An operation that finds files nobody committed does not start its agents. It names the files, so that you can decide what becomes of them.
+
+These settings in `mandor.yaml` are the default:
+
+```yaml
+runner:
+  worktrees:
+    folder: var/worktrees
+    name: "{{ repository.name }}/{{ work_item.number }}-{{ work_item.slug }}"
+    keep: until_closed
+```
+
+- `folder` can also be on another disk. Folders that exist already stay where they are.
+- `name` can use `project.name` as well. The slug is made of the title of the issue.
+- `keep: 7d` deletes a folder seven days after its last operation instead, closed or not.
+
 ## Act as yourself through the App
 
 With the identity `user-bot`, GitHub shows you as the author and marks what the App did for you. It can do no more than both you and the App are allowed to.
@@ -136,7 +204,7 @@ mandor keeps the login in the folder of the database, where only you can read it
 
 ## Change the workflow
 
-The steps are in `.specify/workflows/issue-to-pr/workflow.yml`, and [the rules for every workflow](multi-step-workflows.md#write-your-own-workflow) apply. These commands act on GitHub in a `shell` step:
+The steps are in `.specify/workflows/issue-to-pr/workflow.yml` and `.specify/workflows/revise-pr/workflow.yml`, and [the rules for every workflow](multi-step-workflows.md#write-your-own-workflow) apply. The steps ask their agents with [`mandor agent run`](multi-step-workflows.md#ask-an-agent-in-a-step). These commands act on GitHub in a `shell` step:
 
 | Command | What it does |
 | --- | --- |
@@ -150,7 +218,7 @@ The first three print nothing but the address of what they made, so that another
 - `--body-file -` reads the text from standard input.
 - `--as bot`, `--as user`, or `--as user-bot` chooses the identity for one command. For `pr` this includes the commit and the push.
 - **Each of them happens once per operation.** A step that is repeated finds what it made before and prints the same address. So does a second step that asks for exactly the same.
-- `pr` uses a pull request that is already open for the branch, and only adds the new commits. It refuses the default branch, and a branch to which somebody else added commits. It never pushes with force.
+- `pr` uses a pull request that is already open for the branch, and only adds the new commits. Without `--branch` that is the branch of the pull request the operation is about. It refuses the default branch, and a branch to which somebody else added commits. It never pushes with force.
 - Pass texts of issues and agents on with `env`, and set `strict: true`, as the example does. A text inside `run` could run commands of its own.
 
 You can use the same commands yourself, outside of a workflow. Then name the project with `--project`, and the repository with `--repository` if there are several. Asking twice makes two, and `pr` only takes a branch that is on GitHub already.
@@ -161,6 +229,9 @@ You can use the same commands yourself, outside of a workflow. Then name the pro
 | --- | --- |
 | `ACTOR_NOT_AVAILABLE` | mandor cannot sign in as this identity, or the App lacks a permission. The message says which one, and what to do |
 | `PUBLISH_POLICY_BLOCKED` | Nothing was pushed, because the name of the branch cannot be used, somebody else added commits to it, or a hook of your repository refused. Correct it, then resume the operation |
+| `RUN_LIMIT_REACHED` | The workflow ran as often for this issue or pull request as its `max_runs` allows |
+| `the operation changed nothing` | The developer saw nothing to change. Its answer is in the log of the operation |
+| `files not committed` | An earlier operation for the same issue failed halfway. Look at the files it names in the worktree, then commit them, or give them up with `mandor worktree remove <name> --discard` |
 | `the plan has no line like Branch:` | The agent did not keep to the form. Resuming would read the same plan again, so start the workflow once more |
 | `refusing to allow a GitHub App to create or update workflow` | The work changes a file in `.github/workflows/`, which the bot may not push. Leave `push` to `user` |
 | `mandor: not found` | The steps look for `mandor` where the worker does. Start the worker from a shell in which `mandor` works |

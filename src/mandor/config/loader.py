@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from mandor.config.models import (
     problems_of,
 )
 from mandor.core.projects.model import Membership, ProjectDeclaration
+from mandor.core.worktrees.model import WorktreeRules
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.repository import RepositorySpec
 from mandor.sdk.yaml_mapping import parse_mapping
@@ -32,6 +34,9 @@ class LoadedConfig:
     """By plugin. Only the plugin knows what they mean, and checks them."""
     run_as: str | None
     """The system user agents run as, if not the one running mandor."""
+    worktrees_path: Path
+    """Where new worktrees belong, unless agents have a user of their own."""
+    worktree_rules: WorktreeRules
     projects: tuple[ProjectDeclaration, ...]
     resources: tuple[ResourceEntry, ...]
     """Those in this file. `load_resources` adds the ones in `.mandor/` and checks them all."""
@@ -75,13 +80,21 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
             f"invalid configuration in {path}{lines}",
             details={"file": str(path), "errors": problems},
         )
+    database_path = path.parent / str(make_url(settings.storage.url).database)
+    worktrees = declarations.runner.worktrees
+    folder = database_path.parent / "worktrees"
+    if worktrees.folder:
+        folder = path.parent / Path(worktrees.folder).expanduser()
+    days = None if worktrees.keep == "until_closed" else int(worktrees.keep.removesuffix("d"))
     return LoadedConfig(
         path=path,
         settings=settings,
-        database_path=path.parent / str(make_url(settings.storage.url).database),
+        database_path=database_path,
         enabled_plugins=declarations.plugins.enabled,
         plugin_settings=declarations.plugins.settings,
         run_as=declarations.runner.run_as,
+        worktrees_path=folder,
+        worktree_rules=WorktreeRules(worktrees.name, timedelta(days=days) if days else None),
         projects=tuple(
             _project(name, entry, path.parent) for name, entry in declarations.projects.items()
         ),

@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from asyncio import Event
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from subprocess import DEVNULL
 from urllib.parse import urlsplit
@@ -23,6 +24,15 @@ _CREDENTIALS = re.compile(r"(?<=://)[^/@\s]+@")
 _ONLY_THIS = ("--no-follow-tags", "--recurse-submodules=no")
 _NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 _TOKEN = "MANDOR_GIT_TOKEN"
+_SHOWN_FILES = 20
+
+
+@dataclass(frozen=True, slots=True)
+class Location:
+    """The folder of a worktree, and what git calls it inside of its repository."""
+
+    path: Path
+    git_name: str
 
 
 class _Git:
@@ -106,41 +116,55 @@ class GitClone:
     ) -> None:
         self._git = _Git(repository, environment, timeout_seconds, halt)
         self._directory = Path(repository.working_directory)
-        self._default_branch = repository.default_branch
 
-    async def add_worktree(self, path: Path, branch: str) -> str:
-        """Create a worktree of the newest default branch and return the commit it starts from."""
-        commit = await self.newest_commit()
+    async def add_worktree(self, at: Location, branch: str, start: str) -> tuple[str, str]:
+        """Create a worktree at the newest commit of `start`, another branch.
+
+        Returns the name git gives it, and the commit.
+        """
+        commit = await self.newest_commit(start)
         # An interrupted attempt leaves half a checkout, which would look like deleted files.
-        await asyncio.to_thread(_discard, path)
-        await self.run("worktree", "remove", "--force", "--force", str(path))
-        await self._require("worktree", "add", "--no-track", "-B", branch, str(path), commit)
-        return commit
+        await self.remove_worktree(at)
+        await self._require("worktree", "add", "--no-track", "-B", branch, str(at.path), commit)
+        # Nobody else could write to the worktree yet, so this can be believed.
+        folder = await self._git.require(at.path, "rev-parse", "--absolute-git-dir")
+        return Path(folder).name, commit
 
-    async def changes(self, path: Path, base_commit: str) -> Changes:
+    async def move_worktree(self, at: Location, start: str, saved: str) -> str:
+        """Bring a worktree to the newest commit of `start`, unless that would lose something."""
+        commit = await self.newest_commit(start)
+        return await _move(self._git, at, await self._in(at), commit, saved)
+
+    async def has_worktree(self, at: Location) -> bool:
+        return at.path.is_dir()
+
+    async def remove_worktree(self, at: Location) -> None:
+        await asyncio.to_thread(_discard, at.path)
+        await self.run("worktree", "remove", "--force", "--force", str(at.path))
+
+    async def changes(self, at: Location, base_commit: str) -> Changes:
         """Compare a worktree with the commit it started from."""
-        return await _changes(self._git, self._directory, await self._in(path), base_commit)
+        return await _changes(self._git, self._directory, await self._in(at), base_commit)
 
-    async def run_in(self, path: Path, *arguments: str) -> tuple[int, str, str]:
+    async def run_in(self, at: Location, *arguments: str) -> tuple[int, str, str]:
         """Run git in a worktree and return its exit code, output, and errors."""
-        return await self.run("-C", str(path), *await self._in(path), *arguments)
+        return await self.run("-C", str(at.path), *await self._in(at), *arguments)
 
     async def push(
-        self, path: Path, commit: str, branch: str, access: GitAccess | None
+        self, at: Location, commit: str, branch: str, access: GitAccess | None
     ) -> tuple[int, str, str]:
         """Send a commit on. The hooks run in the worktree."""
-        return await self.run_in(path, *await self._push_arguments(commit, branch, access))
+        return await self.run_in(at, *await self._push_arguments(commit, branch, access))
 
-    async def newest_commit(self) -> str:
-        """Fetch the default branch and return its newest commit."""
+    async def newest_commit(self, branch: str) -> str:
+        """Fetch a branch and return its newest commit."""
         await self._require_clone()
-        default = self._default_branch
-        await self._require("check-ref-format", "--branch", default)
-        base = f"refs/heads/{default}"
+        await self._require("check-ref-format", "--branch", branch)
+        base = f"refs/heads/{branch}"
         if "origin" in (await self._require("remote")).splitlines():
-            base = f"refs/remotes/origin/{default}"
+            base = f"refs/remotes/origin/{branch}"
             await self._use_ssh_without_questions()
-            refspec = f"+refs/heads/{default}:{base}"
+            refspec = f"+refs/heads/{branch}:{base}"
             await self._require("fetch", "--no-tags", "origin", refspec)
         return await self._require("rev-parse", "--verify", f"{base}^{{commit}}")
 
@@ -153,9 +177,9 @@ class GitClone:
                 found[key] = value.strip()
         return found
 
-    async def hand_over(self, commit: str, folder: Path, receive_pack: str) -> None:
-        """Push a commit into a repository only `receive_pack` has access to."""
-        target = f"+{commit}:refs/remotes/origin/{self._default_branch}"
+    async def hand_over(self, commit: str, branch: str, folder: Path, receive_pack: str) -> None:
+        """Push the newest commit of a branch into a repository only `receive_pack` can open."""
+        target = f"+{commit}:refs/remotes/origin/{branch}"
         options = (*_ONLY_THIS, "--quiet", f"--receive-pack={receive_pack}")
         await self._require(*_NO_HOOKS, "push", *options, str(folder), target)
 
@@ -184,11 +208,11 @@ class GitClone:
     async def _require(self, *arguments: str) -> str:
         return await self._git.require(self._directory, *arguments)
 
-    async def _in(self, path: Path) -> tuple[str, ...]:
+    async def _in(self, at: Location) -> tuple[str, ...]:
         # The agent can write to the `.git` file of its worktree. Following it could lead to a
         # configuration that makes git run a program of the agent's choice.
         common = await self._require("rev-parse", "--path-format=absolute", "--git-common-dir")
-        return _worktree_options(Path(common), path)
+        return _worktree_options(Path(common), at)
 
     async def _push_arguments(
         self, commit: str, branch: str, access: GitAccess | None
@@ -242,33 +266,57 @@ class AgentRepository:
         self._folder = folder / name
         self._git = _Git(repository, user.environment, timeout_seconds, halt, user)
 
-    async def add_worktree(self, path: Path, branch: str) -> str:
-        """Create a worktree of the newest default branch and return the commit it starts from."""
+    async def add_worktree(self, at: Location, branch: str, start: str) -> tuple[str, str]:
+        """Create a worktree at the newest commit of `start`, another branch.
+
+        Returns the name git gives it, and the commit.
+        """
+        commit = await self._receive(start)
+        await self.remove_worktree(at)
+        await self._require("worktree", "add", "--no-track", "-B", branch, str(at.path), commit)
+        folder = await self._git.require(at.path, "rev-parse", "--absolute-git-dir")
+        return Path(folder).name, commit
+
+    async def move_worktree(self, at: Location, start: str, saved: str) -> str:
+        """Bring a worktree to the newest commit of `start`, unless that would lose something."""
+        commit = await self._receive(start)
+        options = _worktree_options(self._folder, at)
+        return await _move(self._git, at, options, commit, saved)
+
+    async def has_worktree(self, at: Location) -> bool:
         await self._user.require()
-        commit = await self._clone.newest_commit()
+        code, _, _ = await self._git.run_program(self._user.home, "test", "-d", str(at.path))
+        return code == 0
+
+    async def remove_worktree(self, at: Location) -> None:
+        await self._git.run_program(self._user.home, "rm", "-rf", "--", str(at.path))
+        await self._run("worktree", "remove", "--force", "--force", str(at.path))
+
+    async def changes(self, at: Location, base_commit: str) -> Changes:
+        """Compare a worktree with the commit it started from."""
+        options = _worktree_options(self._folder, at)
+        return await _changes(self._git, at.path, options, base_commit)
+
+    async def run_in(self, at: Location, *arguments: str) -> tuple[int, str, str]:
+        """Run git in a worktree and return its exit code, output, and errors."""
+        return await self._git.run(at.path, *_worktree_options(self._folder, at), *arguments)
+
+    async def _receive(self, branch: str) -> str:
+        """Take over the newest commit of a branch from the clone, and return it."""
+        await self._user.require()
+        commit = await self._clone.newest_commit(branch)
         await self._require("init", "--quiet", "--bare", str(self._folder))
         for key, value in (await self._clone.identity()).items():
             await self._require("config", key, value)
         receive_pack = self._user.shell_command("git-receive-pack")
-        await self._clone.hand_over(commit, self._folder, receive_pack)
-        await self._git.run_program(self._user.home, "rm", "-rf", "--", str(path))
-        await self._run("worktree", "remove", "--force", "--force", str(path))
-        await self._require("worktree", "add", "--no-track", "-B", branch, str(path), commit)
+        await self._clone.hand_over(commit, branch, self._folder, receive_pack)
         return commit
 
-    async def changes(self, path: Path, base_commit: str) -> Changes:
-        """Compare a worktree with the commit it started from."""
-        return await _changes(self._git, path, _worktree_options(self._folder, path), base_commit)
-
-    async def run_in(self, path: Path, *arguments: str) -> tuple[int, str, str]:
-        """Run git in a worktree and return its exit code, output, and errors."""
-        return await self._git.run(path, *_worktree_options(self._folder, path), *arguments)
-
     async def push(
-        self, path: Path, commit: str, branch: str, access: GitAccess | None
+        self, at: Location, commit: str, branch: str, access: GitAccess | None
     ) -> tuple[int, str, str]:
         """Send a commit on from the clone. The hooks are those of the clone, not these."""
-        ref = f"refs/mandor/publish/{path.name}"
+        ref = f"refs/mandor/publish/{at.git_name}"
         await self._require("update-ref", ref, commit)
         upload_pack = self._user.shell_command("git-upload-pack")
         return await self._clone.push_from(self._folder, ref, upload_pack, commit, branch, access)
@@ -284,12 +332,30 @@ class AgentRepository:
         return () if arguments[0] == "init" else (f"--git-dir={self._folder}",)
 
 
-def _worktree_options(common_folder: Path, path: Path) -> tuple[str, ...]:
+def _worktree_options(common_folder: Path, at: Location) -> tuple[str, ...]:
     return (
-        f"--git-dir={common_folder}/worktrees/{path.name}",
-        f"--work-tree={path}",
+        f"--git-dir={common_folder}/worktrees/{at.git_name}",
+        f"--work-tree={at.path}",
         *("-c", "core.fsmonitor=false"),
     )
+
+
+async def _move(git: _Git, at: Location, options: tuple[str, ...], commit: str, saved: str) -> str:
+    # What is in `commit` is in the repository as well, for example after a merge.
+    unsaved = ("rev-list", "--count", "HEAD", f"^{saved}", f"^{commit}")
+    commits = int(await git.require(at.path, *options, *unsaved))
+    files = (await _changes(git, at.path, options, saved)).uncommitted
+    if commits or files:
+        listed = "".join(f"\n  {file}" for file in files[:_SHOWN_FILES])
+        more = len(files) - _SHOWN_FILES
+        listed += f"\n  and {more} more" if more > 0 else ""
+        raise git.failed(
+            f"{at.path} holds work that is not in the repository yet, from an earlier operation: "
+            f"commits: {commits}, files not committed: {len(files)}; publish that "
+            f"operation, or run `mandor worktree remove <name> --discard`{listed}"
+        )
+    await git.require(at.path, *options, "reset", "--quiet", "--hard", commit)
+    return commit
 
 
 async def _changes(git: _Git, folder: Path, options: tuple[str, ...], base_commit: str) -> Changes:

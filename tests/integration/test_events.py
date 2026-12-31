@@ -25,6 +25,8 @@ LABELED = IncomingEvent(
     external_ref="owner/app#12",
     actor_ref="github:octocat",
     actor_is_trusted=True,
+    author_ref="github:octocat",
+    author_is_trusted=True,
     occurred_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
     payload=WorkItemContent(
         title="Export fails", body="private words", url="https://example.com/12"

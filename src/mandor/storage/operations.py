@@ -1,7 +1,7 @@
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, fields
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import false, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mandor.core.operations.model import (
@@ -50,13 +50,55 @@ class SqlOperationRepository:
         return [_to_operation(row) for row in await self._session.scalars(query.limit(limit))]
 
     async def oldest_queued(self) -> Operation | None:
+        # They share a worktree with whoever is at work, or waits for a decision about it.
+        holding = (OperationState.RUNNING, OperationState.AWAITING_APPROVAL)
+        held = select(OperationRow.work_item_id).where(
+            OperationRow.state.in_(holding), OperationRow.work_item_id.is_not(None)
+        )
         row = await self._session.scalar(
             select(OperationRow)
-            .where(OperationRow.state == OperationState.QUEUED)
+            .where(
+                OperationRow.state == OperationState.QUEUED,
+                or_(OperationRow.work_item_id.is_(None), OperationRow.work_item_id.not_in(held)),
+            )
             .order_by(OperationRow.created_at, OperationRow.operation_id)
             .limit(1)
         )
         return _to_operation(row) if row else None
+
+    async def unfinished(
+        self, work_item_id: str | None, worktree_id: str | None = None
+    ) -> Sequence[Operation]:
+        # Compared with None, a column would match every row without a value.
+        wanted = [
+            column == value
+            for column, value in (
+                (OperationRow.work_item_id, work_item_id),
+                (OperationRunRow.worktree_id, worktree_id),
+            )
+            if value is not None
+        ]
+        states = (OperationState.QUEUED, OperationState.RUNNING, OperationState.AWAITING_APPROVAL)
+        rows = await self._session.scalars(
+            select(OperationRow)
+            .outerjoin(OperationRunRow, OperationRunRow.operation_id == OperationRow.operation_id)
+            .where(OperationRow.state.in_(states), or_(false(), *wanted))
+            .order_by(OperationRow.created_at, OperationRow.operation_id)
+        )
+        return [_to_operation(row) for row in rows]
+
+    async def count(self, workflow: str, work_item_id: str) -> int:
+        query = select(func.count()).where(
+            OperationRow.workflow == workflow, OperationRow.work_item_id == work_item_id
+        )
+        return await self._session.scalar(query) or 0
+
+    async def assign(self, operation_id: str, work_item_id: str) -> None:
+        await self._session.execute(
+            update(OperationRow)
+            .where(OperationRow.operation_id == operation_id)
+            .values(work_item_id=work_item_id)
+        )
 
     async def save(self, change: OperationChange) -> None:
         operation, event = change.operation, change.event

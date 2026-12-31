@@ -46,9 +46,9 @@ def kind_of(item: NewItem) -> ActionKind:
     return ActionKind.COMMENT if isinstance(item, NewComment) else ActionKind.PULL_REQUEST
 
 
-def action_key(operation_id: str, repository_id: str, item: NewItem) -> str:
-    """Name what a workflow asks for, so that asking again finds it instead of making it twice."""
-    asked = [operation_id, repository_id, kind_of(item), asdict(item)]
+def action_key(asker: str, repository_id: str, item: NewItem) -> str:
+    """Name what an operation asks for, so that asking again finds it instead of making it twice."""
+    asked = [asker, repository_id, kind_of(item), asdict(item)]
     content = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).digest()
     return format_id(IdPrefix.ACTION, content[:ENTROPY_BYTES])
 

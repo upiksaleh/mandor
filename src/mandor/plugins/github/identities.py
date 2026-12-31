@@ -50,6 +50,10 @@ class Identities:
             return GitHubApi(credential, None, permissions, "run `gh auth login`")
         raise no_actor(f"there is no identity {identity}; choose bot, user-bot, or user")
 
+    def forget(self) -> None:
+        """Sign the bot in again the next time, with whatever its App allows then."""
+        self._bots.clear()
+
     async def actor(self, identity: str) -> str:
         """Name who GitHub shows as the author."""
         login = await (await self.sign_in(identity)).login()

@@ -103,6 +103,46 @@ class WorkItemRow(Base):
     external_ref: Mapped[str]
     title: Mapped[str]
     url: Mapped[str]
+    branch: Mapped[str | None]
+
+
+class WorkItemReferenceRow(Base):
+    __tablename__ = "work_item_references"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.project_id"), primary_key=True)
+    provider: Mapped[str] = mapped_column(primary_key=True)
+    external_ref: Mapped[str] = mapped_column(primary_key=True)
+    work_item_id: Mapped[str] = mapped_column(ForeignKey("work_items.work_item_id"))
+
+
+class WorktreeRow(Base):
+    __tablename__ = "worktrees"
+
+    worktree_id: Mapped[str] = mapped_column(primary_key=True)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repository_bindings.repository_id"))
+    name: Mapped[str]
+    work_item_id: Mapped[str | None] = mapped_column(
+        ForeignKey("work_items.work_item_id"), index=True
+    )
+    path: Mapped[str | None]
+    git_name: Mapped[str]
+    branch: Mapped[str]
+    saved_commit: Mapped[str | None]
+    is_set_up: Mapped[bool]
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    last_used_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
+class EventCursorRow(Base):
+    __tablename__ = "event_cursors"
+
+    source: Mapped[str] = mapped_column(primary_key=True)
+    repository_ref: Mapped[str] = mapped_column(primary_key=True)
+    cursor: Mapped[str | None]
+    read_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    error: Mapped[str | None]
 
 
 class OutboxEventRow(Base):
@@ -124,6 +164,8 @@ class OutboxEventRow(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     before: Mapped[list[str]] = mapped_column(JSON)
     after: Mapped[list[str]] = mapped_column(JSON)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON)
+    outsider: Mapped[str | None]
     outcomes: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON(none_as_null=True))
 
 
@@ -171,6 +213,33 @@ class OperationRunRow(Base):
     pid: Mapped[int | None]
     process_started: Mapped[str | None]
     engine_run_id: Mapped[str | None]
+    worktree_id: Mapped[str | None] = mapped_column(ForeignKey("worktrees.worktree_id"))
+
+
+class AgentTurnRow(Base):
+    __tablename__ = "agent_turns"
+
+    turn_id: Mapped[str] = mapped_column(primary_key=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("operations.operation_id"), index=True)
+    profile: Mapped[str]
+    client: Mapped[str]
+    session: Mapped[str] = mapped_column(index=True)
+    is_new_session: Mapped[bool]
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    process: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    error: Mapped[str | None]
+
+
+class AgentSessionRow(Base):
+    __tablename__ = "agent_sessions"
+
+    worktree_id: Mapped[str] = mapped_column(ForeignKey("worktrees.worktree_id"), primary_key=True)
+    profile: Mapped[str] = mapped_column(primary_key=True)
+    session: Mapped[str]
+    profile_digest: Mapped[str]
+    last_used_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
 class ApprovalRow(Base):
@@ -181,6 +250,7 @@ class ApprovalRow(Base):
     requester: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(UtcDateTime)
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    reason: Mapped[str | None]
     gate: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     state: Mapped[str]
     approver: Mapped[str | None]

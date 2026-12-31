@@ -32,7 +32,7 @@ A token works for everybody who has it, so treat it like a password, and give ea
    export MANDOR_AGENT_TOKEN=mandor_...
    ```
 
-3. Start the server and leave it running. It needs a secret only when a workflow [waits for a label](github-labels.md):
+3. Start the server and leave it running. It needs a secret only when a workflow waits for GitHub and GitHub [sends webhooks](github-labels.md#let-github-send-webhooks):
 
    ```sh
    mandor server run

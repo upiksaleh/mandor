@@ -18,12 +18,13 @@ from typing import Any
 
 import httpx
 import pytest
+from places import place_of
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
 from mandor.config.loader import load_config
 from mandor.plugins.local_runner.runner import LocalRunner
-from mandor.sdk import MandorError, ProcessIdentity, RunRequest
+from mandor.sdk import MandorError, ProcessIdentity, RunRequest, WorktreePlace
 
 MANDOR = Path(sys.executable).parent / "mandor"
 AGENT = "agent"
@@ -243,7 +244,7 @@ def test_server_shows_the_work_of_the_other_user(site: Installation, start_serve
 def test_agent_can_neither_read_the_database_nor_approve(site: Installation) -> None:
     rule = site.folder / ".mandor" / "workflow-rules" / "implement.yaml"
     text = rule.read_text()
-    rule.write_text(text.replace("approval: none", "approval: before_run"))
+    rule.write_text(f"{text}approval: before_run\n")
     waiting = site.start()
     approval = site.run("approval", "list").split()[0]
     rule.write_text(text)
@@ -322,7 +323,7 @@ def test_next_worker_ends_what_a_killed_one_left(site: Installation) -> None:
 async def test_time_limit_ends_the_agent_and_its_children(site: Installation) -> None:
     [repository] = load_config(site.folder / "mandor.yaml").projects[0].repositories
     runner = LocalRunner(site.folder / "var", os.environ, run_as=AGENT, grace_seconds=0.2)
-    await runner.prepare("op_1", repository, asyncio.Event())
+    await runner.prepare(place_of("op_1"), repository, None, None, asyncio.Event())
     request = RunRequest(
         label="agent", command=("sh", "-c", _STUBBORN), env=(), stdin="", timeout_seconds=1
     )
@@ -331,9 +332,53 @@ async def test_time_limit_ends_the_agent_and_its_children(site: Installation) ->
         pass
 
     with pytest.raises(MandorError, match="did not finish within"):
-        await runner.worktree("op_1", repository).run(request, ignore, asyncio.Event())
+        await runner.worktree("op_1", place_of("op_1"), repository).run(
+            request, ignore, asyncio.Event()
+        )
     assert _started(site, "op_1")
     assert _left_over() == []
+
+
+async def test_later_operations_go_on_in_the_worktree_of_the_other_user(
+    site: Installation,
+) -> None:
+    [repository] = load_config(site.folder / "mandor.yaml").projects[0].repositories
+    elsewhere = site.folder / "elsewhere"
+    runner = LocalRunner(site.folder / "var", os.environ, run_as=AGENT, worktrees_path=elsewhere)
+    path = runner.path_for("app/12-export")
+    assert path == f"/home/{AGENT}/mandor/worktrees/app/12-export"
+    place = WorktreePlace(path=path, git_name="", branch="mandor/op_1")
+    first = await runner.prepare(place, repository, None, None, asyncio.Event())
+    _as_agent(f"cd {path} && echo own >own")
+    with pytest.raises(MandorError, match=r"\n  \?\? own$"):
+        await runner.prepare(first.place, repository, None, first.commit, asyncio.Event())
+
+    worktree = runner.worktree("op_1", first.place, repository)
+    commit = ("commit", "--quiet", "--message", "own")
+    for arguments in (("add", "own"), commit, ("rev-parse", "HEAD")):
+        code, output, errors = await worktree.git(*arguments, timeout_seconds=30)
+        assert code == 0, errors
+    own = output.strip()
+    code, _, errors = await worktree.push(own, "feat/12-export", None, timeout_seconds=30)
+    assert code == 0, errors
+    _git(site.clone, "fetch", "--quiet", "origin", "feat/12-export")
+    _git(site.clone, "switch", "--quiet", "--create", "review", "FETCH_HEAD")
+    (site.clone / "theirs").write_text("theirs\n")
+    _git(site.clone, "add", "theirs")
+    _git(site.clone, "commit", "--quiet", "--message", "theirs")
+    _git(site.clone, "push", "--quiet", "origin", "review:feat/12-export")
+
+    again = await runner.prepare(first.place, repository, "feat/12-export", own, asyncio.Event())
+    assert again.commit == _git(site.clone, "rev-parse", "HEAD")
+    assert _as_agent(f"cd {path} && ls").split() == ["first", "own", "theirs"]
+    unsaved = await runner.unsaved(again.place, repository, again.commit)
+    assert (unsaved.commits, unsaved.uncommitted) == (0, ())
+    await runner.remove(again.place, repository)
+    assert _as_agent(f"test -e {path} && echo there || echo gone") == "gone\n"
+    unsaved = await runner.unsaved(again.place, repository, again.commit)
+    assert (unsaved.commits, unsaved.uncommitted) == (0, ())
+    # The folder in the configuration is for agents that run as the operator.
+    assert not elsewhere.exists()
 
 
 def test_values_of_variables_do_not_show_in_the_list_of_processes(

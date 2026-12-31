@@ -1,6 +1,7 @@
 """Shared by the two commands that start an operation."""
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -44,7 +45,7 @@ def start_operation(
         project=project,
         repository=repository,
         agent=agent,
-        inputs=_read_inputs(inputs or [], input_files or []),
+        inputs=read_inputs(inputs or [], input_files or []),
         idempotency_key=container.ids.new(IdPrefix.IDEMPOTENCY),
     )
 
@@ -55,7 +56,7 @@ def start_operation(
     typer.echo(asyncio.run(run()).operation_id)
 
 
-def _read_inputs(inputs: list[str], input_files: list[str]) -> dict[str, str]:
+def read_inputs(inputs: list[str], input_files: list[str]) -> dict[str, str]:
     values: dict[str, str] = {}
     pairs = [("--input", text) for text in inputs]
     pairs += [("--input-file", text) for text in input_files]
@@ -67,6 +68,13 @@ def _read_inputs(inputs: list[str], input_files: list[str]) -> dict[str, str]:
             raise typer.BadParameter(f"input {name} is given twice")
         values[name] = value if option == "--input" else read_file(Path(value))
     return values
+
+
+def read_standard_input() -> str:
+    try:
+        return sys.stdin.buffer.read().decode()
+    except UnicodeDecodeError:
+        raise typer.BadParameter("standard input is not valid UTF-8") from None
 
 
 def read_file(path: Path) -> str:

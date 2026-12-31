@@ -58,6 +58,13 @@ _REMOVE_LINKS = """\
 exec 2>&1
 for folder; do [ ! -L "$folder" ] || rm "$folder"; done
 """
+# Other operations may have worked here. Of their runs the state stays, which is only read.
+_KEEP_STATES = """\
+exec 2>&1
+[ -e "$1" ] || exit 0
+find "$1" ! -type d ! -name state.json -exec rm -f -- {} +
+rm -rf -- "$1/$2" "$1/$2"-*
+"""
 _UNPACK = """\
 exec 2>&1
 mkdir -p "$1" && tar -xf - -C "$1"
@@ -172,7 +179,8 @@ class SpecKitWorkflowEngine:
                 f"the sandbox of the agents; restore it in {worktree.path}, then resume"
             )
         await _work_on_files(worktree, halt, _REMOVE_LINKS, _FOLDER, _WORKFLOWS)
-        await git("clean", "-ffdxq", "--", _WORKFLOWS)
+        await git("clean", "-ffdxq", f"--exclude=/{_RUNS}", "--", _WORKFLOWS)
+        await _work_on_files(worktree, halt, _KEEP_STATES, _RUNS, job.operation_id)
         tracked = await git("ls-files", "-z", "--", _FOLDER)
         kept = {*tracked.split("\0"), _RUNS}
         files = await _pack({}, self._project_path, folder, kept)

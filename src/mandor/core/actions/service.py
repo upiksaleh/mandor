@@ -11,12 +11,13 @@ from mandor.core.actions.model import (
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock
+from mandor.core.events.model import WorkItem
 from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.core.operations.model import Operation, OperationState, operation_not_found
-from mandor.core.operations.publish import OperationPublish, require_other_branch
-from mandor.core.projects.model import RepositoryBinding
+from mandor.core.operations.publish import OperationPublish, branch_of, require_other_branch
+from mandor.core.projects.model import Project, RepositoryBinding
 from mandor.core.projects.resolution import resolve_project, resolve_repository
-from mandor.core.unit_of_work import UnitOfWorkFactory
+from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.code_host import (
     CodeHost,
     Created,
@@ -42,14 +43,19 @@ class Place:
     project: str | None = None
     repository: str | None = None
     identity: str | None = None
+    once_for: str | None = None
+    """What mandor itself acts for. It then happens once, as it does for an operation."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Target:
-    project: str
+    project: Project
     repository: RepositoryBinding
     operation: Operation | None
+    work_item: WorkItem | None
     host: CodeHost
+    policy: str
+    """Why this may happen."""
 
 
 class ActionService:
@@ -76,7 +82,7 @@ class ActionService:
 
     async def create(self, item: NewItem, place: Place, caller: Caller) -> ExternalAction:
         """Make something, or return what an earlier attempt of the same operation made."""
-        return await self._create(item, await self._target(place), place.identity, caller)
+        return await self._create(item, await self._target(place), place, caller)
 
     async def open_pull_request(
         self,
@@ -97,7 +103,7 @@ class ActionService:
         target = await self._target(place)
         repository, operation = target.repository.spec, target.operation
         if operation and branch is None:
-            branch = self._runner.worktree(operation.operation_id, repository).branch
+            branch = branch_of(operation, target.work_item)
         if branch is None:
             raise MandorError(
                 ErrorCode.PUBLISH_POLICY_BLOCKED,
@@ -127,7 +133,7 @@ class ActionService:
                     in_workflow=True,
                 )
 
-        return await self._create(item, target, place.identity, caller, push)
+        return await self._create(item, target, place, caller, push)
 
     async def requested_changes(self, number: int, place: Place) -> Review:
         """Return what the newest review of a pull request asks for."""
@@ -156,11 +162,13 @@ class ActionService:
     async def _target(self, place: Place) -> _Target:
         async with self._unit_of_work() as uow:
             projects = {project.name: project for project in await uow.projects.list()}
-            operation = None
+            operation = work_item = None
             if place.operation_id:
                 operation = await uow.operations.find(place.operation_id)
                 if operation is None:
                     raise operation_not_found(place.operation_id)
+                if operation.work_item_id:
+                    work_item = await uow.work_items.find(operation.work_item_id)
         name, repository = place.project, place.repository
         if operation:
             if operation.state is not OperationState.RUNNING:
@@ -186,13 +194,25 @@ class ActionService:
                 ErrorCode.ACTOR_NOT_AVAILABLE,
                 f"no plugin can act on {binding.spec.provider}, where {binding.spec.name} is",
             )
-        return _Target(project=project.name, repository=binding, operation=operation, host=host)
+        policy = "asked for by an operator"
+        if operation:
+            policy = "a step of its workflow asked for it"
+        elif place.once_for:
+            policy = "mandor tells why it does nothing"
+        return _Target(
+            project=project,
+            repository=binding,
+            operation=operation,
+            work_item=work_item,
+            host=host,
+            policy=policy,
+        )
 
     async def _create(
         self,
         item: NewItem,
         target: _Target,
-        identity: str | None,
+        place: Place,
         caller: Caller,
         prepare: Callable[[], Awaitable[None]] | None = None,
     ) -> ExternalAction:
@@ -203,12 +223,16 @@ class ActionService:
         """
         operation, repository = target.operation, target.repository
         key, earlier = self._ids.new(IdPrefix.ACTION), None
-        if operation:
-            key = action_key(operation.operation_id, repository.repository_id, item)
+        asker = place.operation_id or place.once_for
+        if asker:
+            key = action_key(asker, repository.repository_id, item)
             async with self._unit_of_work() as uow:
                 earlier = await uow.actions.find(key)
         request = CreateRequest(
-            repository_ref=repository.spec.external_ref, item=item, marker=key, identity=identity
+            repository_ref=repository.spec.external_ref,
+            item=item,
+            marker=key,
+            identity=place.identity,
         )
         action = ExternalAction(
             key=key,
@@ -235,7 +259,8 @@ class ActionService:
             action, state=ActionState.SUCCEEDED, number=created.number, url=created.url
         )
         summary = f"{created.url}, which was open already" if was_there else created.url
-        await self._store(action, summary, target, caller)
+        pull = item if isinstance(item, NewPullRequest) else None
+        await self._store(action, summary, target, caller, made=pull and (pull, created))
         return action
 
     async def _ask(
@@ -285,11 +310,13 @@ class ActionService:
         target: _Target,
         caller: Caller,
         error: ErrorCode | None = None,
+        made: tuple[NewPullRequest, Created] | None = None,
     ) -> None:
         operation = target.operation
-        policy = "a step of its workflow asked for it" if operation else "asked for by an operator"
         async with self._unit_of_work() as uow:
             await uow.actions.save(action)
+            if operation and made:
+                await self._link(uow, target.project, operation, *made)
             uow.audit.add(
                 AuditRecord(
                     audit_id=self._ids.new(IdPrefix.AUDIT),
@@ -302,16 +329,46 @@ class ActionService:
                     operation_id=action.operation_id or action.key,
                     agent=operation.agent if operation else None,
                     runner=self._runner.name if operation else None,
-                    project=target.project,
+                    project=target.project.name,
                     repository=target.repository.spec.name,
                     effective_actor=action.actor,
                     input_reference=action.key,
                     input_summary=summary,
-                    policy_decision=policy,
+                    policy_decision=target.policy,
                     error=error,
                 )
             )
             await uow.commit()
+
+    async def _link(
+        self,
+        uow: UnitOfWork,
+        project: Project,
+        operation: Operation,
+        pull: NewPullRequest,
+        created: Created,
+    ) -> None:
+        """Let events of a pull request lead back to the work it came from, and to its worktree."""
+        provider = project.repository(operation.repository).provider
+        known = await uow.work_items.find_by_ref(project.project_id, provider, created.ref)
+        if operation.work_item_id:
+            item = await uow.work_items.find(operation.work_item_id)
+            if item and known is None:
+                await uow.work_items.add_reference(item, created.ref)
+            return
+        item = known or WorkItem(
+            work_item_id=self._ids.new(IdPrefix.WORK_ITEM),
+            project_id=project.project_id,
+            provider=provider,
+            external_ref=created.ref,
+            title=pull.title,
+            url=created.url,
+        )
+        await uow.work_items.save(replace(item, branch=pull.head))
+        await uow.operations.assign(operation.operation_id, item.work_item_id)
+        worktree = await uow.worktrees.of_operation(operation.operation_id)
+        if worktree and await uow.worktrees.of_work_item(item.work_item_id) is None:
+            await uow.worktrees.save(replace(worktree, work_item_id=item.work_item_id))
 
     async def _record_login(self, command: str, caller: Caller, actor: str | None = None) -> None:
         async with self._unit_of_work() as uow:

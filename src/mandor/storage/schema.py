@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,21 @@ def read_revision(path: Path) -> str | None:
 def read_agent_names(path: Path) -> set[str]:
     """Read the registered agents of an up-to-date database without changing anything."""
     return {name for (name,) in _read_only(path, "SELECT name FROM agent_clients")}
+
+
+def read_event_cursors(path: Path) -> dict[tuple[str, str], tuple[datetime | None, str | None]]:
+    """Tell when mandor last heard from each repository, and what went wrong since.
+
+    The key is the source and the repository in lowercase. This changes nothing.
+    """
+    rows = _read_only(path, "SELECT source, repository_ref, read_at, error FROM event_cursors")
+    return {
+        (source, repository): (
+            datetime.fromisoformat(read_at).replace(tzinfo=UTC) if read_at else None,
+            error,
+        )
+        for source, repository, read_at, error in rows
+    }
 
 
 def _read_only(path: Path, query: str) -> list[Any]:

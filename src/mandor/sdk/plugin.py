@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mandor.sdk.agent_client import AgentClient
 from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import EventSource
@@ -28,6 +29,8 @@ class PluginContext:
     environment: Mapping[str, str] = field(repr=False)
     run_as: str | None = None
     """The system user agents have to run as, if not the one running mandor."""
+    worktrees_path: Path | None = None
+    """Where new worktrees belong, unless agents have a user of their own."""
     settings: Mapping[str, object] = field(default_factory=dict[str, object])
     """What `mandor.yaml` has for this plugin, unchecked. Raise `CONFIG_INVALID` for a mistake."""
 
@@ -88,4 +91,7 @@ class Plugin:
     )
     code_hosts: Mapping[str, Callable[[PluginContext], CodeHost]] = field(
         default_factory=dict[str, Callable[[PluginContext], CodeHost]]
+    )
+    agent_clients: Mapping[str, Callable[[PluginContext], AgentClient]] = field(
+        default_factory=dict[str, Callable[[PluginContext], AgentClient]]
     )

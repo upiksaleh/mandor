@@ -1,6 +1,9 @@
+import contextlib
 import shutil
 import socket
+import sqlite3
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -157,6 +160,16 @@ def test_gaps_that_keep_work_waiting_are_warnings(installed: Path) -> None:
     assert found == f"ok {installed.parent / 'own'}"
 
 
+def test_agents_that_steps_ask_are_looked_for_as_well(installed: Path) -> None:
+    profiles = installed.parent / ".mandor" / "agent-profiles"
+    text = "version: 2\nclient: command\ncommand: [{}]\ntimeout_minutes: 1\n"
+    (profiles / "here.yaml").write_text(text.format("git"))
+    (profiles / "absent.yaml").write_text(text.format("absent-agent"))
+    checks = _doctor(installed)[1]
+    assert checks["agent profile here"].startswith("ok /")
+    assert checks["agent profile absent"].startswith("warn command absent-agent was not found")
+
+
 def test_reasons_for_a_label_without_effect_are_warnings(installed: Path) -> None:
     folder = installed.parent / ".mandor"
     (folder / "prompts").mkdir()
@@ -183,6 +196,37 @@ def test_reasons_for_a_label_without_effect_are_warnings(installed: Path) -> Non
     )
     rule.write_text(rule.read_text().replace("role: developer", "role: planner"))
     assert "because no agent has role planner" in _doctor(installed)[1]["trigger of plan"]
+
+
+def test_events_that_mandor_no_longer_asks_for_are_reported(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MANDOR_GITHUB_TOKEN", "x")
+    assert "events of owner/app" not in _doctor(installed)[1]
+    settings = "{github: {credential_ref: 'env://MANDOR_GITHUB_TOKEN', events: poll}}"
+    installed.write_text(f"{installed.read_text()}plugins: {{settings: {settings}}}\n")
+    monkeypatch.setattr("mandor.plugins.github.api.BASE_URL", "http://127.0.0.1:1/")
+    monkeypatch.setattr("mandor.plugins.github.api._PAUSES", (0, 0, 0))
+
+    def found(read_at: datetime | None, error: str | None) -> str:
+        with contextlib.closing(sqlite3.connect(installed.parent / "var" / "mandor.db")) as db:
+            db.execute("DELETE FROM event_cursors")
+            values = (read_at and read_at.replace(tzinfo=None).isoformat(" "), error)
+            db.execute("INSERT INTO event_cursors VALUES ('github', 'owner/app', '', ?, ?)", values)
+            db.commit()
+        return _doctor(installed)[1]["events of owner/app"]
+
+    assert _doctor(installed)[1]["events of owner/app"] == (
+        "warn never asked; run `mandor server run`"
+    )
+    now = datetime.now(UTC)
+    asked = f"last asked at {now.isoformat(timespec='seconds')}"
+    assert found(now, None) == f"ok {asked}"
+    assert found(now, "the App is not installed") == f"warn {asked}; the App is not installed"
+    assert found(None, "the App is not installed") == "warn never asked; the App is not installed"
+    long_ago = now - timedelta(hours=1)
+    assert found(long_ago, None).endswith("; run `mandor server run`")
+    assert found(long_ago, None).startswith("warn last asked at ")
 
 
 @pytest.mark.parametrize(

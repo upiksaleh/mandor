@@ -1,5 +1,6 @@
 import base64
 import secrets
+import uuid
 from enum import StrEnum
 from typing import Protocol
 
@@ -21,7 +22,9 @@ class IdPrefix(StrEnum):
     REPOSITORY = "repo"
     RESOURCE = "res"
     RESOURCE_RUN = "run"
+    TURN = "turn"
     WORK_ITEM = "wi"
+    WORKTREE = "wt"
 
 
 def format_id(prefix: IdPrefix, entropy: bytes) -> str:
@@ -38,6 +41,10 @@ class IdGenerator(Protocol):
         """Return a secret that proves who somebody is. An ID is too short for that."""
         ...
 
+    def uuid(self) -> str:
+        """Return an ID in the form that other programs ask for."""
+        ...
+
 
 class RandomIdGenerator:
     def new(self, prefix: IdPrefix) -> str:
@@ -46,3 +53,6 @@ class RandomIdGenerator:
     def token(self) -> str:
         # The prefix lets tools that look for leaked secrets recognize it.
         return f"mandor_{secrets.token_urlsafe(32)}"
+
+    def uuid(self) -> str:
+        return str(uuid.uuid4())

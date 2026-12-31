@@ -1,16 +1,16 @@
 import asyncio
-import sys
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from mandor.cli.context import container_of
-from mandor.cli.start import read_file
+from mandor.cli.start import read_file, read_standard_input
 from mandor.cli.terminal import plain
 from mandor.core.actions.model import ExternalAction
 from mandor.core.actions.service import Place
-from mandor.sdk.code_host import NewComment, NewIssue, NewItem, Review, ReviewComment
+from mandor.sdk.code_host import NewComment, NewIssue, NewItem, Review
+from mandor.sdk.errors import ErrorCode
 
 github_app = typer.Typer(
     help="Act on GitHub, as a bot or as you. A step of a workflow can use these commands as well: "
@@ -154,13 +154,8 @@ def review(
 
     found = asyncio.run(run())
     parts = [found.body] if found.body.strip() else []
-    parts += [_render(remark) for remark in found.comments]
+    parts += [str(comment) for comment in found.comments]
     typer.echo("\n".join(plain(line) for line in "\n\n".join(parts).splitlines()))
-
-
-def _render(remark: ReviewComment) -> str:
-    place = remark.path if remark.line is None else f"{remark.path}:{remark.line}"
-    return f"{place}: {remark.body}"
 
 
 def _create(ctx: typer.Context, item: NewItem, place: Place) -> None:
@@ -176,7 +171,9 @@ def _create(ctx: typer.Context, item: NewItem, place: Place) -> None:
 def _place(
     ctx: typer.Context, identity: str | None, project: str | None, repository: str | None
 ) -> Place:
-    operation = container_of(ctx).operation_of_workflow()
+    operation = container_of(ctx).operation_of_workflow(
+        ErrorCode.ACTOR_NOT_AVAILABLE, "act on GitHub", "run the command yourself instead"
+    )
     if operation and (project or repository):
         raise typer.BadParameter(
             "a workflow acts in the repository of its operation, so leave out --project and "
@@ -186,9 +183,4 @@ def _place(
 
 
 def _read(source: str) -> str:
-    if source != "-":
-        return read_file(Path(source))
-    try:
-        return sys.stdin.buffer.read().decode()
-    except UnicodeDecodeError:
-        raise typer.BadParameter("standard input is not valid UTF-8") from None
+    return read_standard_input() if source == "-" else read_file(Path(source))

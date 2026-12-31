@@ -9,23 +9,33 @@ import socket
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 from mandor.config.loader import LoadedConfig
 from mandor.core.workflows.model import Definitions
+from mandor.sdk.agent_client import AgentClient, AgentTurn
 from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import MandorError
+from mandor.sdk.event_source import EventSource
 from mandor.sdk.resource_provider import ResourceProvider
 from mandor.sdk.runner import Runner
 from mandor.sdk.secret import secret_path
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.storage.database import FILE_MODE
-from mandor.storage.schema import MIGRATE_HINT, read_agent_names, require_current_schema
+from mandor.storage.schema import (
+    MIGRATE_HINT,
+    read_agent_names,
+    read_event_cursors,
+    require_current_schema,
+)
 from mandor.worker.lock import is_worker_alive
 
 _TIMEOUT_SECONDS = 10
+_SILENCE = timedelta(minutes=5)
+"""After this, asking for events no longer works, or nobody does it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,14 +67,16 @@ def diagnose(
     engines: Mapping[str, WorkflowEngine],
     providers: Mapping[str, ResourceProvider],
     code_hosts: Mapping[str, CodeHost],
+    sources: Mapping[str, EventSource],
+    clients: Mapping[str, AgentClient],
     load: Callable[[], Definitions],
 ) -> DoctorReport:
     git = _check_git()
     return DoctorReport(
         (
             CheckResult("config", CheckStatus.OK, str(config.path)),
-            *_check_definitions(config, runner, engines, load),
-            *_check_database(config),
+            *_check_definitions(config, runner, engines, clients, load),
+            *_check_database(config, sources),
             git,
             *_check_repositories(config, has_git=git.status is CheckStatus.OK),
             _check_worker(config.data_path),
@@ -79,6 +91,7 @@ def _check_definitions(
     config: LoadedConfig,
     runner: Runner,
     engines: Mapping[str, WorkflowEngine],
+    clients: Mapping[str, AgentClient],
     load: Callable[[], Definitions],
 ) -> Iterator[CheckResult]:
     try:
@@ -87,22 +100,28 @@ def _check_definitions(
         yield CheckResult("definitions", CheckStatus.FAIL, error.message)
         return
     yield CheckResult("definitions", CheckStatus.OK, str(config.definitions_path))
-    yield from _check_commands(definitions, runner)
+    yield from _check_commands(definitions, runner, clients)
     yield from _check_triggers(config, definitions)
     for name in sorted({rule.engine for rule in definitions.workflows.values()}):
         if result := engines[name].check(runner.probe):
             yield result
 
 
-def _check_commands(definitions: Definitions, runner: Runner) -> Iterator[CheckResult]:
-    for profile in definitions.profiles.values():
-        name, command = f"agent profile {profile.name}", profile.command[0]
+def _check_commands(
+    definitions: Definitions, runner: Runner, clients: Mapping[str, AgentClient]
+) -> Iterator[CheckResult]:
+    programs = [(p.name, p.env, p.command[0]) for p in definitions.profiles.values()]
+    for asked in definitions.turn_profiles.values():
+        turn = AgentTurn(settings=asked.settings, schema=None, session="", is_new=True)
+        programs.append((asked.name, asked.env, clients[asked.client].command(turn)[0]))
+    for profile, env, command in programs:
+        name = f"agent profile {profile}"
         if "/" in command and not command.startswith("/"):
             yield CheckResult(name, CheckStatus.OK, f"{command} is looked up in the worktree")
             continue
         # The full path, because a profile may set a PATH that has no shell.
         look = ("/bin/sh", "-c", 'command -v "$1"', "sh", command)
-        code, found = runner.probe(look, profile.env)
+        code, found = runner.probe(look, env)
         if code == 0:
             yield CheckResult(name, CheckStatus.OK, found)
         else:
@@ -216,7 +235,9 @@ def _check_providers(providers: Mapping[str, ResourceProvider]) -> Iterator[Chec
             yield result
 
 
-def _check_database(config: LoadedConfig) -> Iterator[CheckResult]:
+def _check_database(
+    config: LoadedConfig, sources: Mapping[str, EventSource]
+) -> Iterator[CheckResult]:
     path = config.database_path
     try:
         mode = path.stat().st_mode & 0o777
@@ -247,6 +268,7 @@ def _check_database(config: LoadedConfig) -> Iterator[CheckResult]:
     else:
         yield CheckResult("database revision", CheckStatus.OK, "up to date")
         yield from _check_registrations(config)
+        yield from _check_polling(config, sources)
 
 
 def _check_registrations(config: LoadedConfig) -> Iterator[CheckResult]:
@@ -262,6 +284,29 @@ def _check_registrations(config: LoadedConfig) -> Iterator[CheckResult]:
                 f"has a role but is not registered; "
                 f"run `mandor agent register {agent} --client <client>`",
             )
+
+
+def _check_polling(
+    config: LoadedConfig, sources: Mapping[str, EventSource]
+) -> Iterator[CheckResult]:
+    """Tell when mandor last asked for events, where it has to."""
+    asked = {
+        (spec.provider, spec.external_ref)
+        for project in config.projects
+        for spec in project.repositories
+        if spec.provider in sources and sources[spec.provider].polls
+    }
+    cursors = read_event_cursors(config.database_path) if asked else {}
+    for provider, repository in sorted(asked):
+        read_at, error = cursors.get((provider, repository.casefold()), (None, None))
+        when = (
+            f"last asked at {read_at.isoformat(timespec='seconds')}" if read_at else "never asked"
+        )
+        if read_at and not error and datetime.now(UTC) - read_at < _SILENCE:
+            status = CheckStatus.OK
+        else:
+            status, when = CheckStatus.WARN, f"{when}; {error or 'run `mandor server run`'}"
+        yield CheckResult(f"events of {repository}", status, when)
 
 
 def _check_git() -> CheckResult:

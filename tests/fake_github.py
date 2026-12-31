@@ -137,6 +137,9 @@ class FakeGitHub:
         """Issues and pull requests by repository. They share their numbers."""
         self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
         self.reviews: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self.events: dict[str, list[dict[str, Any]]] = {}
+        """What happened to the issues of a repository, oldest first."""
+        self._time = datetime.now(UTC).replace(microsecond=0)
         self.has_device_flow = True
         self.polls = ["authorization_pending", "slow_down"]
         """What GitHub answers until the operator has entered the code."""
@@ -160,6 +163,7 @@ class FakeGitHub:
         """Python that runs mandor with its own arguments, and lets it talk to this GitHub."""
         return (
             f"import mandor.plugins.github.api as api; api.BASE_URL = api.WEB_URL = {self.url!r}; "
+            "import mandor.server.poller as poller; poller._PAUSE_SECONDS = 0.2; "
             "from mandor.cli.main import app; app()"
         )
 
@@ -201,15 +205,55 @@ class FakeGitHub:
             **example("issue"),
             "number": number,
             "html_url": f"https://github.com/{repository}/issues/{number}",
+            "repository_url": f"https://api.github.com/repos/{repository}",
             "labels": [],
-            "created_at": _now(),
-            "updated_at": _now(),
+            "created_at": (at := self.next_second()),
+            "updated_at": at,
             **access.signature,
             **fields,
         }
         issue.pop("pull_request", None)
         self.items[repository].append(issue)
         return issue
+
+    def label(self, repository: str, number: int, name: str, by: str = "maintainer") -> None:
+        """Add a label to an issue or a pull request the way somebody would on the website."""
+        self.items[repository][number - 1]["labels"].append({**example("label"), "name": name})
+        self.add_event(repository, number, "labeled", name, by)
+
+    def unlabel(self, repository: str, number: int, name: str, by: str = "maintainer") -> None:
+        item = self.items[repository][number - 1]
+        item["labels"] = [label for label in item["labels"] if label["name"] != name]
+        self.add_event(repository, number, "unlabeled", name, by)
+
+    def close_item(self, repository: str, number: int, by: str = "maintainer") -> None:
+        """Close an issue or a pull request, merged or not."""
+        self.items[repository][number - 1]["state"] = "closed"
+        self.add_event(repository, number, "closed", None, by)
+
+    def add_event(
+        self, repository: str, number: int, event: str, label: str | None, by: str
+    ) -> dict[str, Any]:
+        at = self.next_second()
+        self.items[repository][number - 1]["updated_at"] = at
+        entry = {
+            **example("issue-event"),
+            "id": next(self._ids),
+            "event": event,
+            "created_at": at,
+            "actor": _account(by),
+            "number": number,
+        }
+        if label:
+            entry["label"] = {"name": label, "color": "ededed"}
+        self.events.setdefault(repository, []).append(entry)
+        return entry
+
+    def next_second(self) -> str:
+        """Return a time after every other one, because GitHub leaves out the fractions."""
+        now = datetime.now(UTC).replace(microsecond=0)
+        self._time = max(now, self._time + timedelta(seconds=1))
+        return self._time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def add_review(
         self,
@@ -220,7 +264,9 @@ class FakeGitHub:
         by: str = "maintainer",
         association: str = "COLLABORATOR",
         state: str = "CHANGES_REQUESTED",
-    ) -> None:
+    ) -> dict[str, Any]:
+        at = self.next_second()
+        self.items[repository][number - 1]["updated_at"] = at
         review = {
             **example("review"),
             "id": next(self._ids),
@@ -228,9 +274,11 @@ class FakeGitHub:
             "body": body,
             "state": state,
             "author_association": association,
+            "submitted_at": at,
             "comments": [{**example("review-comment"), **comment} for comment in comments],
         }
         self.reviews.setdefault((repository, number), []).append(review)
+        return review
 
     def end_logins(self) -> None:
         """Take back what the operator allowed the App, as they can on the website."""
@@ -374,8 +422,11 @@ class FakeGitHub:
                 return self._label(method, repository, label, body)
             case _, ["repos", owner, name, "issues" | "pulls" as kind, *rest]:
                 level = "read" if method == "GET" else "write"
-                permission = "issues" if kind == "issues" else "pull_requests"
                 repository = f"{owner}/{name}"
+                permission = "issues" if kind == "issues" else "pull_requests"
+                if rest[1:] == ["comments"] and self._is_pull(repository, rest[0]):
+                    # Tried with an App in a private repository. The documentation does not tell.
+                    permission = "pull_requests"
                 access = self._require_access(authorization, repository, permission, level)
                 if method == "POST":
                     return 201, self._add(repository, kind, rest, body, access)
@@ -399,8 +450,8 @@ class FakeGitHub:
                     **example("issue-comment"),
                     "id": (id := next(self._ids)),
                     "html_url": f"{place}#issuecomment-{id}",
-                    "created_at": _now(),
-                    "updated_at": _now(),
+                    "created_at": (at := self.next_second()),
+                    "updated_at": at,
                     **access.signature,
                     **body,
                 }
@@ -410,6 +461,11 @@ class FakeGitHub:
                 return self._add_pull(repository, body, access)
             case _:
                 raise _refuse(404, "Not Found")
+
+    def add_pull(self, repository: str, branch: str, by: str = "octocat") -> dict[str, Any]:
+        """Open a pull request the way somebody would on the website."""
+        body = {"head": branch, "base": "main", "title": "Add it", "body": "", "draft": False}
+        return self._add_pull(repository, body, Access(by))
 
     def _add_pull(self, repository: str, body: Any, access: Access) -> dict[str, Any]:
         head, items = body["head"], self.items.setdefault(repository, [])
@@ -432,11 +488,16 @@ class FakeGitHub:
             "title": body["title"],
             "body": body["body"],
             "draft": body["draft"],
-            "created_at": _now(),
-            "updated_at": _now(),
+            "labels": [],
+            "created_at": (at := self.next_second()),
+            "updated_at": at,
         }
         items.append(pull)
         return pull
+
+    def _is_pull(self, repository: str, number: str) -> bool:
+        items = self.items.get(repository, [])
+        return int(number) <= len(items) and "head" in items[int(number) - 1]
 
     def _has_branch(self, repository: str, name: str) -> bool:
         folder = f"{self.repositories_folder}/{repository}.git"
@@ -447,17 +508,27 @@ class FakeGitHub:
         self, repository: str, kind: str, rest: list[str], query: Mapping[str, str]
     ) -> list[dict[str, Any]]:
         items = self.items.get(repository, [])
-        if rest and int(rest[0]) > len(items):
+        if rest and rest[0].isdigit() and int(rest[0]) > len(items):
             raise _refuse(404, "Not Found")
         match kind, rest:
+            case "issues", ["events"]:
+                # Each with the issue as it is now, and pull requests are issues as well.
+                found = [
+                    {**event, "issue": _as_issue(items[event["number"] - 1])}
+                    for event in reversed(self.events.get(repository, []))
+                ]
             case "issues", []:
                 # GitHub starts with the newest, and also lists pull requests here.
                 found = [i for i in reversed(items) if query["state"] in ("all", i["state"])]
             case "issues", [number, "comments"]:
                 found = self.comments.get((repository, int(number)), [])
             case "pulls", []:
-                head = query["head"].partition(":")[2]
-                found = [i for i in items if _branch(i) == head and i["state"] == query["state"]]
+                head = query.get("head", "").partition(":")[2]
+                found = [i for i in items if "head" in i and i["state"] == query["state"]]
+                found = [i for i in found if not head or _branch(i) == head]
+                if query.get("sort") == "updated":
+                    assert query["direction"] == "desc"
+                    found.sort(key=lambda item: item["updated_at"], reverse=True)
             case "pulls", [number, "reviews"]:
                 found = self.reviews.get((repository, int(number)), [])
             case "pulls", [number, "reviews", id, "comments"]:
@@ -559,6 +630,18 @@ class FakeGitHub:
         return _covers(access.permissions.get(permission), level)
 
 
+def _as_issue(item: Mapping[str, Any]) -> dict[str, Any]:
+    if "head" not in item:
+        return dict(item)
+    shown = {name: item.get(name, value) for name, value in example("issue").items()}
+    place = "/".join(item["html_url"].split("/")[3:5])
+    return {
+        **shown,
+        "repository_url": f"https://api.github.com/repos/{place}",
+        "pull_request": {"html_url": item["html_url"]},
+    }
+
+
 def _covers(granted: str | None, level: str) -> bool:
     return granted == "write" or granted == level
 
@@ -570,10 +653,6 @@ def _branch(item: Mapping[str, Any]) -> str | None:
 
 def _basic(authorization: str) -> str:
     return base64.b64decode(authorization.removeprefix("Basic ")).decode()
-
-
-def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _serve(folder: Path) -> None:

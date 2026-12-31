@@ -16,6 +16,8 @@ from mandor.cli.start import (
 from mandor.cli.terminal import plain
 from mandor.core.operations.model import Operation, OperationState
 from mandor.core.operations.queries import OperationOverview, OperationStatus
+from mandor.core.turns.model import Turn
+from mandor.sdk.errors import ErrorCode
 from mandor.sdk.publisher import Published
 from mandor.sdk.runner import RunReport
 from mandor.sdk.workflow_engine import StepOutput
@@ -103,9 +105,17 @@ def status(ctx: typer.Context, operation: str) -> None:
         reason, *details = [plain(line) for line in found.failure.message.splitlines()] or [""]
         lines.append(f"  error: {found.failure.code}: {reason}{retryable}")
         lines += [f"  {line}" for line in details]
-    if status.report:
+    if status.turns:
+        lines.append("  agents:")
+        lines += [f"    {plain(_render_turn(turn))}" for turn in status.turns]
+    if status.worktree_removed_at:
+        removed_at = status.worktree_removed_at.isoformat(timespec="seconds")
+        lines.append(f"  worktree: removed {removed_at}")
+    elif status.report:
         lines += _render_report(status.report)
     if status.approval:
+        if status.approval.reason:
+            lines.append(f"  waits because: {plain(status.approval.reason)}")
         decide = f"mandor approval approve {status.approval.approval_id}"
         lines.append(f"  next: review and decide with `{decide}`, or use `reject`")
     if status.pull_request and found.state is OperationState.SUCCEEDED:
@@ -171,6 +181,20 @@ def publish(
     typer.echo(
         f"{how} {published.branch} (commits: {published.commits}, newest: {published.commit[:12]})"
     )
+
+
+def _render_turn(turn: Turn) -> str:
+    who = f"{turn.profile}, {'new' if turn.is_new_session else 'continued'} session"
+    if turn.error is ErrorCode.RESOURCE_NOT_FOUND:
+        return f"{who}: the agent no longer has it, so a new one follows"
+    if turn.error:
+        return f"{who}: {turn.error}"
+    if turn.finished_at is None:
+        return f"{who}: started {turn.started_at.isoformat(timespec='seconds')}, not finished"
+    if turn.usage is None:
+        return f"{who}: answered"
+    read, cached, written = turn.usage.read, turn.usage.from_cache, turn.usage.written
+    return f"{who}: {read:,} tokens read ({cached:,} from the cache), {written:,} written"
 
 
 def _render_output(output: StepOutput) -> list[str]:

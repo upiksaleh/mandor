@@ -46,7 +46,15 @@ def _list(config_file: Path) -> Any:
 
 def test_built_in_plugins_always_run(config_file: Path) -> None:
     names = [line.split()[0] for line in _list(config_file).stdout.splitlines()]
-    assert names == ["builtin", "github", "local_runner", "push_branch", "speckit"]
+    assert names == [
+        "builtin",
+        "claude_code",
+        "codex",
+        "github",
+        "local_runner",
+        "push_branch",
+        "speckit",
+    ]
     _enable(config_file, "speckit")
     assert [line.split()[0] for line in _list(config_file).stdout.splitlines()] == names
 

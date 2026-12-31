@@ -147,6 +147,8 @@ class OperationRun:
     process_started: str | None = None
     engine_run_id: str | None = None
     """The run of the workflow engine. A new one replaces it when it cannot be continued."""
+    worktree_id: str | None = None
+    """Where it works. Other operations of the same work item can have the same one."""
 
 
 InputValue = str | int | float | bool
@@ -199,7 +201,23 @@ class OperationRepository(Protocol):
         """Return the newest operations first, of all projects when none are named."""
         ...
 
-    async def oldest_queued(self) -> Operation | None: ...
+    async def oldest_queued(self) -> Operation | None:
+        """Return the next to run. Others of the same work item have to end first."""
+        ...
+
+    async def unfinished(
+        self, work_item_id: str | None, worktree_id: str | None = None
+    ) -> Sequence[Operation]:
+        """Return those for a work item or in a worktree that have not ended, oldest first."""
+        ...
+
+    async def count(self, workflow: str, work_item_id: str) -> int:
+        """Tell how often a workflow was started for a work item, whatever came of it."""
+        ...
+
+    async def assign(self, operation_id: str, work_item_id: str) -> None:
+        """Say which work item an operation without one turned out to be for."""
+        ...
 
     async def save(self, change: OperationChange) -> None:
         """Store the new state and its event.

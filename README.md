@@ -2,7 +2,7 @@
 
 mandor is an event-driven control plane for coordinating AI agents. It keeps the decisions, policies, state, and audit trail for the work agents do on your repositories, while runners execute the agents themselves.
 
-You write down a task, or add a label to an issue on GitHub. mandor lets Claude Code, Codex, or another agent with a command of its own work on it in a separate git worktree: one agent, or several in steps. It waits wherever you want to approve something first. The result becomes a branch in your repository, or a pull request that a bot of your own opens.
+You write down a task, or add a label to an issue on GitHub. mandor lets Claude Code, Codex, or another agent with a command of its own work on it in a separate git worktree: one agent, or several in steps. It waits wherever you want to approve something first. The result becomes a branch in your repository, or a pull request that a bot of your own opens. When you ask for changes there, the same agents make them.
 
 mandor is at an early stage. It runs on one computer, does one piece of work at a time, and you control it with the `mandor` command. It has no website yet.
 

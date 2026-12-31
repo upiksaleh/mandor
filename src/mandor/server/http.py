@@ -1,5 +1,6 @@
 """The HTTP side of mandor: webhooks from elsewhere, and requests of agents."""
 
+import asyncio
 import socket
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -20,6 +21,7 @@ from mandor.server.errors import answer_with
 from mandor.server.gate import WEBHOOKS, TokenGate
 from mandor.server.library_log import libraries_log_to
 from mandor.server.mcp import add_tools
+from mandor.server.poller import Poller
 from mandor.version import VERSION
 
 BODY_LIMIT = 25 * 1024 * 1024
@@ -56,7 +58,7 @@ def create_app(
         try:
             if body is None:
                 raise MandorError(ErrorCode.EVENT_INVALID, "the body is larger than 25 MB")
-            incoming = sources[source].receive(request.headers, body)
+            incoming = await sources[source].receive(request.headers, body)
         except MandorError as error:
             bound.warning("webhook_refused", error=error.code, reason=error.message)
             return answer_with(error, correlation_id, status=413 if body is None else None)
@@ -95,13 +97,16 @@ def listen(host: str, port: int) -> socket.socket:
 
 
 class HttpServer:
-    def __init__(self, app: FastAPI, listener: socket.socket, log: FilteringBoundLogger) -> None:
+    def __init__(
+        self, app: FastAPI, listener: socket.socket, poller: Poller, log: FilteringBoundLogger
+    ) -> None:
         self._app = app
         self._listener = listener
+        self._poller = poller
         self._log = log
 
     async def run(self) -> None:
-        """Answer requests until SIGINT or SIGTERM."""
+        """Answer requests and ask for events until SIGINT or SIGTERM."""
         config = uvicorn.Config(
             self._app,
             log_config=None,
@@ -114,5 +119,8 @@ class HttpServer:
         host, port = self._listener.getsockname()[:2]
         self._log.info("server_started", host=host, port=port)
         with libraries_log_to(self._log):
-            await uvicorn.Server(config).serve(sockets=[self._listener])
+            async with asyncio.TaskGroup() as tasks:
+                asking = tasks.create_task(self._poller.run())
+                await uvicorn.Server(config).serve(sockets=[self._listener])
+                asking.cancel()
         self._log.info("server_stopped")

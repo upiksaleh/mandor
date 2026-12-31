@@ -70,8 +70,10 @@ engine: builtin
 prompt: implement
 # The agent with this role in the project does the work.
 role: developer
-approval: none
-# To start it with a label on a GitHub issue as well, remove the "# " below and run the server.
+# To see the whole prompt and decide before every start, add this line: approval: before_run
+#
+# To start it with a label on a GitHub issue as well, remove the "# " below and run the server. Then
+# you only decide first when somebody without a say in the repository wrote the issue.
 # trigger:
 #   event: github.issues.labeled
 #   label: ready-dev
@@ -89,7 +91,6 @@ workflow: feature
 prompt: implement
 # The profile of the agent with this role gives the instructions, environment, and time limit.
 role: developer
-approval: none
 """,
     ".specify/workflows/feature/workflow.yml": """\
 schema_version: "1.0"
@@ -124,9 +125,9 @@ engine: speckit
 workflow: issue-to-pr
 prompt: issue
 role: developer
-# Nothing to approve before the start: the agents only write code once you approved their plan.
-approval: none
-# To start it with a label on a GitHub issue as well, remove the "# " below and run the server.
+# To start it with a label on a GitHub issue as well, remove the "# " below and run the server. The
+# agents only write code once you approved their plan. When somebody without a say in the
+# repository wrote the issue, you also decide before the first agent reads it.
 # trigger:
 #   event: github.issues.labeled
 #   label: ready-dev
@@ -139,6 +140,7 @@ approval: none
     # the script, a text could run commands of its own, which `strict` rules out.
     ".specify/workflows/issue-to-pr/workflow.yml": """\
 # From an issue to a pull request: a plan, your approval, the work, a review, the pull request.
+# Who the developer and the reviewer are is up to their files in .mandor/agent-profiles.
 # Every command `mandor github` acts as the identity in mandor.yaml. Add --as user, --as bot, or
 # --as user-bot to one of them to choose another.
 schema_version: "1.0"
@@ -148,17 +150,19 @@ inputs:
   plan_verdict: {type: string}
 steps:
   - id: plan
-    type: prompt
-    integration: claude
-    timeout: 900
-    capture: true
-    prompt: |
+    type: shell
+    strict: true
+    timeout: 3900
+    env: {ISSUE: "{{ inputs.mandor_prompt }}"}
+    run: |
+      mandor agent run developer <<END
       Read this repository, then write a short plan for the issue below. Do not change any file.
       Answer with at most 15 lines. The first two lines must look exactly like this:
       Branch: <feat|fix|docs|refactor|test|chore>/<number of the issue>-<short title with hyphens>
       Commit: <title of the commit, a Conventional Commit of at most 72 characters>
 
-      {{ inputs.mandor_prompt }}
+      $ISSUE
+      END
 
   # Prints the number of the issue, the branch, and the title. Without them, nothing goes on.
   - id: names
@@ -197,46 +201,59 @@ steps:
       END
 
   - id: work
-    type: prompt
-    integration: claude
-    timeout: 3600
-    prompt: |
+    type: shell
+    strict: true
+    timeout: 3900
+    env: {ISSUE: "{{ inputs.mandor_prompt }}", PLAN: "{{ steps.plan.output.stdout }}"}
+    run: |
+      mandor agent run developer <<END
       Work on this issue as the approved plan says. Add tests, then run all tests.
 
-      {{ inputs.mandor_prompt }}
+      $ISSUE
 
       The plan:
 
-      {{ steps.plan.output.stdout }}
+      $PLAN
+      END
 
   - id: rounds
     type: do-while
     max_iterations: 3
-    condition: "{{ 'VERDICT: APPROVED' not in steps.review.output.stdout }}"
+    condition: "{{ steps.review.output.data.verdict != 'approve' }}"
     steps:
       - id: review
-        type: prompt
-        integration: codex
-        timeout: 1800
-        capture: true
-        prompt: |
+        type: shell
+        strict: true
+        timeout: 3900
+        output_format: json
+        env: {ISSUE: "{{ inputs.mandor_prompt }}"}
+        run: |
+          mandor agent run reviewer <<END
           Review the uncommitted changes in this repository, which are for the issue below.
-          Report only real bugs, and what the issue asks for but is missing, each with its file and
-          line. The last line of your answer must be "VERDICT: APPROVED" or "VERDICT: NOT YET".
+          Report only real bugs, and what the issue asks for but is missing. Start the text of
+          each finding with its file and line.
 
-          {{ inputs.mandor_prompt }}
+          $ISSUE
+          END
       - id: unless-approved
         type: if
-        condition: "{{ 'VERDICT: APPROVED' not in steps.review.output.stdout }}"
+        condition: "{{ steps.review.output.data.verdict != 'approve' }}"
         then:
           - id: fix
-            type: prompt
-            integration: claude
-            timeout: 3600
-            prompt: |
-              Correct what this review of your changes found, then run all tests.
+            type: shell
+            strict: true
+            timeout: 3900
+            env: {ISSUE: "{{ inputs.mandor_prompt }}", REVIEW: "{{ steps.review.output.stdout }}"}
+            run: |
+              mandor agent run developer <<END
+              Correct what this review of your uncommitted changes found, then run all tests.
 
-              {{ steps.review.output.stdout }}
+              $REVIEW
+
+              The changes are for this issue:
+
+              $ISSUE
+              END
 
   # Commits the changes, pushes the branch, and opens the pull request. The hooks of the
   # repository run as well, and may take their time.
@@ -247,7 +264,8 @@ steps:
     env:
       NAMES: "{{ steps.names.output.stdout }}"
       PLAN: "{{ steps.plan.output.stdout }}"
-      REVIEW: "{{ steps.review.output.stdout }}"
+      REVIEW: "{{ steps.review.output.data.summary }}"
+      FINDINGS: "{{ steps.review.output.data.findings | map('text') | join('\\n- ') }}"
     run: |
       { read -r number; read -r branch; read -r title; } <<END
       $NAMES
@@ -260,10 +278,146 @@ steps:
       ## Last review
 
       $REVIEW
+      ${FINDINGS:+- $FINDINGS}
 
       ---
       Made by mandor in operation $MANDOR_OPERATION.
       END
+""",
+    ".mandor/workflow-rules/revise-pr.yaml": """\
+version: 1
+engine: speckit
+# The steps are in .specify/workflows/revise-pr/workflow.yml. Change them as you like.
+workflow: revise-pr
+prompt: review
+role: developer
+# How often this may start for the same pull request. After that, mandor says so there.
+max_runs: 5
+# To start it when you choose "Request changes" for a pull request, remove the "# " below and run
+# the server. Reviews of people without a say in the repository start nothing.
+# trigger:
+#   event: github.pull_request.changes_requested
+#   input:
+#     pull_request: "{{ work_item.external_ref }}"
+#     title: "{{ work_item.title }}"
+#     review: "{{ review.body }}"
+#     comments: "{{ review.comments }}"
+""",
+    ".specify/workflows/revise-pr/workflow.yml": """\
+# From "Request changes" to new commits: the developer makes the changes, the reviewer looks at
+# them, and the pull request gets both. It works in the worktree of the pull request, where the
+# developer and the reviewer go on with the sessions they had, if those are not too old.
+schema_version: "1.0"
+workflow: {id: revise-pr, name: Revise a pull request, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: revise
+    type: shell
+    strict: true
+    timeout: 3900
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      mandor agent run developer <<END
+      A reviewer asks for changes in the pull request below. Its code is in this folder. Make all
+      of the changes, then run all tests. Answer with a few lines for the reviewer: what you
+      changed, and why wherever you did something else. They will read it once your changes are
+      committed and pushed, which is not up to you. The last line must look exactly like this:
+      Commit: <title of the commit, a Conventional Commit of at most 72 characters>
+
+      $REQUEST
+      END
+
+  - id: rounds
+    type: do-while
+    max_iterations: 3
+    condition: "{{ steps.review.output.data.verdict != 'approve' }}"
+    steps:
+      - id: review
+        type: shell
+        strict: true
+        timeout: 3900
+        output_format: json
+        env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+        run: |
+          mandor agent run reviewer <<END
+          Review the uncommitted changes in this repository. They answer the request for changes
+          below. Report only real bugs, and what was asked for but is missing. Start the text of
+          each finding with its file and line.
+
+          $REQUEST
+          END
+      - id: unless-approved
+        type: if
+        condition: "{{ steps.review.output.data.verdict != 'approve' }}"
+        then:
+          - id: fix
+            type: shell
+            strict: true
+            timeout: 3900
+            env:
+              REQUEST: "{{ inputs.mandor_prompt }}"
+              REVIEW: "{{ steps.review.output.stdout }}"
+            run: |
+              mandor agent run developer <<END
+              Correct what this review of your uncommitted changes found, then run all tests.
+
+              $REVIEW
+
+              The changes answer this request:
+
+              $REQUEST
+              END
+
+  # Commits the changes, pushes them to the branch of the pull request, and answers there.
+  - id: answer
+    type: shell
+    strict: true
+    timeout: 1800
+    env:
+      REQUEST: "{{ inputs.mandor_prompt }}"
+      ANSWER: "{{ steps.revise.output.stdout }}"
+      REVIEW: "{{ steps.review.output.data.summary }}"
+      FINDINGS: "{{ steps.review.output.data.findings | map('text') | join('\\n- ') }}"
+    run: |
+      first() { tr -d '`*' | sed -nE "s|^ *$1 *\\$|\\1|p" | head -n 1; }
+      number=$(printenv REQUEST | first 'Pull request: .*#([0-9]+)')
+      title=$(printenv ANSWER | first 'Commit: *(.*[^ ])')
+      [ "$number" ] || { echo "the input pull_request must look like owner/app#12" >&2; exit 1; }
+      text=$(cat <<END
+      $ANSWER
+
+      ## Last review
+
+      $REVIEW
+      ${FINDINGS:+- $FINDINGS}
+
+      ---
+      Made by mandor in operation $MANDOR_OPERATION.
+      END
+      )
+      printf '%s\\n' "$text" |
+        mandor github pr --title "${title:-Make the requested changes}" --body-file -
+      printf '%s\\n' "$text" | mandor github comment "$number" --body-file -
+""",
+    ".mandor/prompts/review.md": """\
+---
+version: 1
+input:
+  pull_request: {type: string, required: true}
+  title: {type: string, required: true}
+  review: {type: string, required: true}
+  comments: {type: string, required: true}
+---
+Pull request: {{ input.pull_request }}
+Title: {{ input.title }}
+Its changes so far: git diff origin/{{ repository.default_branch }}...HEAD
+
+The review:
+
+{{ input.review }}
+
+{{ input.comments }}
 """,
     ".mandor/prompts/issue.md": """\
 ---
@@ -330,6 +484,41 @@ env:
 timeout_minutes: 60
 instructions: |
   Work only in the current folder. Do not commit and do not push.
+""",
+    ".mandor/agent-profiles/developer.yaml": """\
+# The developer in the workflows issue-to-pr and revise-pr, whose steps ask it with the command
+# `mandor agent run developer`. The client is its program, and args are more options for that.
+#
+# Without a sandbox, args are: [--permission-mode, auto]. Read claude-on-host.yaml before that.
+version: 2
+client: claude-code
+# model: opus
+# effort: high
+args:
+  - --permission-mode
+  - acceptEdits
+  - --settings
+  - >-
+    {"sandbox": {"enabled": true, "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false, "failIfUnavailable": true}}
+# Each step goes on where the last one ended, also when a review on GitHub asks for changes later.
+# After this time a new session starts, because the agent has to pay the full price again for all
+# it knows from the old one. To go on even then, add when_expired: resume
+session: {reuse_within: 55m}
+timeout_minutes: 60
+instructions: |
+  Work only in the current folder. Do not commit and do not push.
+""",
+    ".mandor/agent-profiles/reviewer.yaml": """\
+# The reviewer in the workflows issue-to-pr and revise-pr. To let Claude Code do this as well,
+# write client: claude-code, and args: [--permission-mode, plan]
+version: 2
+client: codex
+args: [--sandbox, read-only]
+# Its answer is a verdict, a summary, and the findings, in a form that a workflow can act on.
+output: review
+session: {reuse_within: 55m}
+timeout_minutes: 30
 """,
     ".mandor/agent-profiles/codex.yaml": """\
 # The file name is the name of the agent.

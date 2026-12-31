@@ -1,11 +1,12 @@
 import asyncio
 from asyncio import Event
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from structlog.typing import FilteringBoundLogger
 
 from mandor.core.events.model import Event as DispatchedEvent
 from mandor.core.operations.model import OperationFailure
+from mandor.core.worktrees.service import Tidied
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.runner import Halted, ProcessIdentity, Runner, RunRequest
 from mandor.sdk.workflow_engine import EngineJob, Gate, WorkflowEngine
@@ -14,6 +15,7 @@ from mandor.worker.leases import Claim, Lease, LeaseLost, OperationLeases
 HEARTBEAT_SECONDS = 15
 SETUP_SECONDS = 10 * 60
 _IDLE_SECONDS = 2
+_TIDY_SECONDS = 5 * 60
 
 
 class Worker:
@@ -30,6 +32,7 @@ class Worker:
         engines: Mapping[str, WorkflowEngine],
         log: FilteringBoundLogger,
         *,
+        tidy: Callable[[], Awaitable[Sequence[Tidied]]] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
     ) -> None:
         self._leases = leases
@@ -37,6 +40,7 @@ class Worker:
         self._runner = runner
         self._engines = engines
         self._log = log
+        self._tidy = tidy
         self._heartbeat_seconds = heartbeat_seconds
 
     async def run(self, stop: Event) -> None:
@@ -46,6 +50,7 @@ class Worker:
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._dispatch_events(stop))
             tasks.create_task(self._run_operations(stop))
+            tasks.create_task(self._tidy_worktrees(stop))
         self._log.info("worker_stopped")
 
     async def _dispatch_events(self, stop: Event) -> None:
@@ -72,6 +77,20 @@ class Worker:
                 errors=[found.error for found in outcomes if found.error],
             )
 
+    async def _tidy_worktrees(self, stop: Event) -> None:
+        """Remove worktrees that nobody needs any more, and say once why one had to stay."""
+        reported: dict[str, str] = {}
+        while self._tidy and not stop.is_set():
+            for found in await self._tidy():
+                if found.kept_because is None:
+                    self._log.info("worktree_removed", worktree=found.name)
+                elif reported.get(found.name) != found.kept_because:
+                    self._log.warning(
+                        "worktree_kept", worktree=found.name, reason=found.kept_because
+                    )
+                    reported[found.name] = found.kept_because
+            await _is_set_within(stop, _TIDY_SECONDS)
+
     async def _run_operations(self, stop: Event) -> None:
         while not stop.is_set():
             claim = await self._leases.claim()
@@ -90,6 +109,7 @@ class Worker:
                     ProcessIdentity(run.pid, run.process_started),
                     interrupt=run.engine_run_id is not None,
                 )
+            await self._stop_agents(run.operation_id)
             operation = await self._leases.finish(
                 Lease(run.operation_id, run.lease_token),
                 _unavailable("the worker ended while the operation was running"),
@@ -117,6 +137,7 @@ class Worker:
         finally:
             lease_kept.cancel()
             await asyncio.wait({lease_kept})
+            await self._stop_agents(operation.operation_id)
         ended = await self._leases.finish(claim.lease, outcome)
         error = outcome.code if isinstance(outcome, OperationFailure) else None
         log.info("operation_ended", state=ended.state, error=error)
@@ -127,7 +148,7 @@ class Worker:
 
     async def _execute(self, claim: Claim, halt: Event) -> Gate | None:
         lease, snapshot, base = claim.lease, claim.snapshot, claim.run.base_commit
-        worktree = self._runner.worktree(lease.operation_id, claim.repository)
+        place, is_set_up = claim.worktree.place, claim.run.setup_done
 
         async def on_start(process: ProcessIdentity) -> None:
             await self._leases.record(lease, pid=process.pid, process_started=process.started)
@@ -136,9 +157,13 @@ class Worker:
             await self._leases.record(lease, engine_run_id=run_id)
 
         if base is None:
-            base = await self._runner.prepare(lease.operation_id, claim.repository, halt)
-            await self._leases.record(lease, base_commit=base)
-        if claim.repository.setup and not claim.run.setup_done:
+            prepared = await self._runner.prepare(
+                place, claim.repository, claim.branch, claim.worktree.saved_commit, halt
+            )
+            place, base = prepared.place, prepared.commit
+            is_set_up = await self._leases.prepared(lease, claim.worktree, prepared)
+        worktree = self._runner.worktree(lease.operation_id, place, claim.repository)
+        if claim.repository.setup and not is_set_up:
             setup = RunRequest(
                 label="setup",
                 command=claim.repository.setup,
@@ -147,7 +172,7 @@ class Worker:
                 timeout_seconds=SETUP_SECONDS,
             )
             await worktree.run(setup, on_start, halt)
-            await self._leases.record(lease, setup_done=True)
+            await self._leases.set_up(lease)
         job = EngineJob(
             operation_id=lease.operation_id,
             repository=claim.repository,
@@ -163,6 +188,14 @@ class Worker:
             approved_step=claim.approved_step,
         )
         return await self._engines[snapshot.engine].run(job, on_run, on_start, halt)
+
+    async def _stop_agents(self, operation_id: str) -> None:
+        """Stop agents that outlived the step that started them, such as after its time limit.
+
+        They have a process group of their own, which nothing else would end.
+        """
+        for process in await self._leases.agents_left(operation_id):
+            await self._runner.stop_leftover(process, interrupt=True)
 
     async def _keep_lease(self, lease: Lease, stop: Event) -> None:
         """Return when the worker has to stop. Raise `LeaseLost` once the operation is not ours."""

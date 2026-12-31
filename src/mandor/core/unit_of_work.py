@@ -6,7 +6,7 @@ from mandor.core.actions.model import ActionRepository
 from mandor.core.agents.model import AgentRepository
 from mandor.core.approvals.model import ApprovalRepository
 from mandor.core.audit import AuditLog
-from mandor.core.events.model import EventRepository, WorkItemRepository
+from mandor.core.events.model import EventRepository, ReadingRepository, WorkItemRepository
 from mandor.core.operations.model import (
     IdempotencyKeys,
     OperationRepository,
@@ -15,6 +15,8 @@ from mandor.core.operations.model import (
 )
 from mandor.core.projects.model import ProjectRepository
 from mandor.core.resources.model import ResourceRepository
+from mandor.core.turns.model import TurnRepository
+from mandor.core.worktrees.model import WorktreeRepository
 
 
 class UnitOfWork(Protocol):
@@ -45,6 +47,9 @@ class UnitOfWork(Protocol):
     def projects(self) -> ProjectRepository: ...
 
     @property
+    def readings(self) -> ReadingRepository: ...
+
+    @property
     def resources(self) -> ResourceRepository: ...
 
     @property
@@ -54,7 +59,13 @@ class UnitOfWork(Protocol):
     def snapshots(self) -> SnapshotRepository: ...
 
     @property
+    def turns(self) -> TurnRepository: ...
+
+    @property
     def work_items(self) -> WorkItemRepository: ...
+
+    @property
+    def worktrees(self) -> WorktreeRepository: ...
 
     async def __aenter__(self) -> Self: ...
 

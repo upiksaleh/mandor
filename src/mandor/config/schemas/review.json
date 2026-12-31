@@ -1,0 +1,44 @@
+{
+  "description": "What a reviewer thinks of a change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings"],
+  "properties": {
+    "verdict": {
+      "description": "Whether the change can stay as it is.",
+      "type": "string",
+      "enum": ["approve", "request_changes"]
+    },
+    "summary": {
+      "description": "The review in a few sentences.",
+      "type": "string"
+    },
+    "findings": {
+      "description": "What has to change. Empty when nothing has to.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "text"],
+        "properties": {
+          "file": {
+            "description": "Path of the file in the repository.",
+            "type": "string"
+          },
+          "line": {
+            "description": "Number of the line, or null when it is about the whole file.",
+            "type": ["integer", "null"]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "text": {
+            "description": "What is wrong, and why it matters.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

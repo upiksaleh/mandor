@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from mandor.core.actions.model import ExternalAction
 from mandor.core.approvals.model import Approval
@@ -14,6 +15,7 @@ from mandor.core.operations.model import (
     operation_not_found,
 )
 from mandor.core.projects.resolution import require_role
+from mandor.core.turns.model import Turn
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.runner import Runner, RunReport
 from mandor.sdk.workflow_engine import StepOutput, WorkflowEngine
@@ -50,6 +52,9 @@ class OperationStatus:
     step_outputs: tuple[StepOutput, ...] = ()
     pull_request: ExternalAction | None = None
     """The one its workflow opened."""
+    turns: Sequence[Turn] = ()
+    """What the steps of its workflow asked agents, oldest first."""
+    worktree_removed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,21 +110,26 @@ class OperationQueries:
             run = await uow.runs.find(operation_id)
             snapshot = await uow.snapshots.find(operation_id)
             project = await uow.projects.find(operation.project)
+            stored = await uow.worktrees.of_operation(operation_id)
             pull_request = await uow.actions.pull_request_of(operation_id)
+            turns = await uow.turns.of_operation(operation_id)
         approval, work_item = overview.approval, overview.work_item
-        if run is None or run.base_commit is None or project is None:
+        if run is None or run.base_commit is None or project is None or stored is None:
             return OperationStatus(operation, None, approval, work_item=work_item)
-        repository = project.repository(operation.repository)
-        report = await self._runner.report(operation_id, repository, run.base_commit)
+        repository, place = project.repository(operation.repository), stored.place
+        report = await self._runner.report(operation_id, place, repository, run.base_commit)
         step, outputs = None, ()
         if snapshot and run.engine_run_id:
             engine = self._engines[snapshot.engine]
-            worktree = self._runner.worktree(operation_id, repository)
+            worktree = self._runner.worktree(operation_id, place, repository)
             step = await engine.current_step(worktree, run.engine_run_id)
             outputs = await engine.step_outputs(
                 worktree, run.engine_run_id, snapshot.engine_definition
             )
-        return OperationStatus(operation, report, approval, step, work_item, outputs, pull_request)
+        return OperationStatus(
+            *(operation, report, approval, step, work_item, outputs, pull_request, turns),
+            worktree_removed_at=stored.removed_at,
+        )
 
     async def history(self, operation_id: str, caller: Caller) -> OperationHistory:
         async with self._unit_of_work() as uow:

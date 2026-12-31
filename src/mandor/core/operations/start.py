@@ -17,6 +17,7 @@ from mandor.core.operations.model import (
     request,
     transition,
 )
+from mandor.core.projects.model import Project
 from mandor.core.projects.resolution import Target, TargetRequest, resolve_target
 from mandor.core.resources.model import ManagedResource
 from mandor.core.resources.prompts import resource_context
@@ -26,6 +27,8 @@ from mandor.core.workflows.model import (
     ApprovalMode,
     DefinitionLoader,
     Definitions,
+    Fields,
+    PromptTemplate,
     WorkflowRule,
 )
 from mandor.core.workflows.prompts import read_inputs, render
@@ -43,6 +46,8 @@ class StartOperation:
     repository: str | None = None
     agent: str | None = None
     work_item_id: str | None = None
+    outsider: str | None = None
+    """Who wrote the inputs, when they have no say in the repository."""
 
 
 class OperationStart:
@@ -88,6 +93,15 @@ class OperationStart:
             return operation
 
         rule = definitions.workflow(command.workflow)
+        # An operator, who names no work item, decides about every single run.
+        item_id = command.work_item_id
+        if item_id and await uow.operations.count(rule.name, item_id) >= rule.max_runs:
+            raise MandorError(
+                ErrorCode.RUN_LIMIT_REACHED,
+                f"{rule.name} was started as often for this as its max_runs allows "
+                f"({rule.max_runs}); raise it to go on",
+                details={"workflow": rule.name, "max_runs": rule.max_runs},
+            )
         inputs = read_inputs(definitions.prompts[rule.prompt].inputs, command.inputs)
         target = resolve_target(
             TargetRequest(
@@ -99,14 +113,7 @@ class OperationStart:
             {project.name: project for project in await uow.projects.list()},
             {agent.name: agent for agent in await uow.agents.list()},
         )
-        profile = definitions.profiles.get(target.agent.name)
-        if profile is None:
-            raise MandorError(
-                ErrorCode.RUNNER_UNAVAILABLE,
-                f"agent {target.agent.name} cannot be started: "
-                f"there is no agent-profiles/{target.agent.name}.yaml",
-                details={"agent": target.agent.name},
-            )
+        profile = definitions.profile(target.agent.name)
 
         now = self._clock.now()
         change = request(
@@ -127,7 +134,13 @@ class OperationStart:
             change.operation, definitions, rule, profile, target, inputs, resources
         )
         await uow.operations.save(change)
-        waits = rule.approval is ApprovalMode.BEFORE_RUN
+        reason = None
+        if command.outsider:
+            place = target.repository.spec.external_ref
+            reason = f"{command.outsider} wrote this, and has no say in {place}"
+        waits = rule.approval is ApprovalMode.BEFORE_RUN or (
+            rule.approval is ApprovalMode.UNTRUSTED and reason is not None
+        )
         last = OperationState.AWAITING_APPROVAL if waits else OperationState.QUEUED
         for state in (OperationState.AUTHORIZED, OperationState.PLANNED, last):
             change = transition(change.operation, state, now)
@@ -135,7 +148,9 @@ class OperationStart:
         uow.snapshots.add(snapshot)
         if waits:
             uow.approvals.add(
-                request_approval(self._ids.new(IdPrefix.APPROVAL), change.operation, now)
+                request_approval(
+                    self._ids.new(IdPrefix.APPROVAL), change.operation, now, reason=reason
+                )
             )
         uow.idempotency.add(
             IdempotencyRecord(
@@ -159,7 +174,8 @@ class OperationStart:
                 repository=target.repository.spec.name,
                 input_reference=_digest(command),
                 input_summary=f"workflow {rule.name}",
-                policy_decision=f"agent has role {rule.role}",
+                policy_decision=f"agent has role {rule.role}"
+                + (f"; an operator has to approve: {reason}" if waits and reason else ""),
                 prompt_version=f"{snapshot.template_version} {snapshot.template_digest}",
                 workflow_version=f"{rule.version} {rule.digest}",
             )
@@ -190,6 +206,39 @@ class OperationStart:
             await uow.commit()
 
 
+def render_prompt(
+    template: PromptTemplate,
+    operation: Operation,
+    project: Project,
+    *,
+    agent: str,
+    role: str,
+    inputs: Mapping[str, InputValue],
+    known: Mapping[str, Mapping[str, Fields]],
+    resources: Sequence[ManagedResource],
+) -> str:
+    """Fill in a template for an operation. `known` are the resources a prompt may name."""
+    [binding] = [found for found in project.repositories if found.spec.name == operation.repository]
+    repository = binding.spec
+    return render(
+        template.body,
+        {
+            "project": {"name": project.name},
+            "repository": {
+                "name": repository.name,
+                "provider": repository.provider,
+                "external_ref": repository.external_ref,
+                "role": repository.role,
+                "default_branch": repository.default_branch,
+            },
+            "agent": {"name": agent, "role": role},
+            "operation": {"id": operation.operation_id, "workflow": operation.workflow},
+            "input": inputs,
+            "resources": resource_context(known, resources, project, binding),
+        },
+    )
+
+
 def _snapshot(
     operation: Operation,
     definitions: Definitions,
@@ -200,25 +249,15 @@ def _snapshot(
     resources: Sequence[ManagedResource],
 ) -> PromptSnapshot:
     template = definitions.prompts[rule.prompt]
-    repository = target.repository.spec
-    prompt = render(
-        template.body,
-        {
-            "project": {"name": target.project.name},
-            "repository": {
-                "name": repository.name,
-                "provider": repository.provider,
-                "external_ref": repository.external_ref,
-                "role": repository.role,
-                "default_branch": repository.default_branch,
-            },
-            "agent": {"name": target.agent.name, "role": rule.role},
-            "operation": {"id": operation.operation_id, "workflow": rule.name},
-            "input": inputs,
-            "resources": resource_context(
-                definitions.resources, resources, target.project, target.repository
-            ),
-        },
+    prompt = render_prompt(
+        template,
+        operation,
+        target.project,
+        agent=target.agent.name,
+        role=rule.role,
+        inputs=inputs,
+        known=definitions.resources,
+        resources=resources,
     )
     if profile.instructions:
         prompt = f"{profile.instructions.rstrip()}\n\n{prompt}"

@@ -101,6 +101,7 @@ async def test_token_of_the_app_only_allows_what_the_action_needs(
     assert [body["repositories"] for body in asked] == [["app"]] * len(asked)
     assert [body["permissions"] for body in asked] == [
         {"issues": "write"},
+        {"issues": "write", "pull_requests": "write"},
         {"pull_requests": "write", "contents": "read"},
         {"pull_requests": "read"},
         {"contents": "write"},
@@ -407,6 +408,16 @@ async def test_marker_is_at_the_end_of_the_text_and_not_in_a_pull_request(
     assert pull["body"] == "Closes #1\n\nDone."
     assert [label["name"] for label in issue["labels"]] == ["bug"]
     assert (pull["head"]["ref"], pull["base"]["ref"], pull["draft"]) == ("fix/1", "main", False)
+
+
+async def test_comment_can_be_about_a_pull_request(github: Any, host: HostFactory) -> None:
+    # Which takes another right than one about an issue.
+    created = await host().create(_request(PULL))
+    comment = _request(NewComment(number=created.number, body="On it."))
+    assert await host().find(comment, LONG_AGO) is None
+    made = await host().create(comment)
+    assert await host().find(comment, LONG_AGO) == made
+    assert len(github.comments["owner/app", created.number]) == 1
 
 
 async def test_text_that_is_too_long_is_cut_and_keeps_its_marker(

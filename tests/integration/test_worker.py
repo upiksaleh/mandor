@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from places import RULES
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
@@ -126,7 +127,14 @@ def _with_leases[T](
             clock_used = clock or SystemClock()
             ids = RandomIdGenerator()
             return await use(
-                OperationLeases(unit_of_work, clock_used, ids, requester="tester", runner="local")
+                OperationLeases(
+                    unit_of_work,
+                    clock_used,
+                    ids,
+                    requester="tester",
+                    runner=LocalRunner(load_config(config_file).data_path, os.environ),
+                    rules=RULES,
+                )
             )
         finally:
             await engine.dispose()

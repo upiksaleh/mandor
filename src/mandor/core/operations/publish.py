@@ -1,17 +1,13 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from mandor.core.audit import AuditRecord
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock
+from mandor.core.events.model import WorkItem
 from mandor.core.ids import IdGenerator, IdPrefix
-from mandor.core.operations.model import (
-    Operation,
-    OperationRun,
-    OperationState,
-    operation_not_found,
-)
-from mandor.core.projects.model import Project
-from mandor.core.unit_of_work import UnitOfWorkFactory
+from mandor.core.operations.model import Operation, OperationState, operation_not_found
+from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
 from mandor.sdk.code_host import CodeHost
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.publisher import Published, Publisher
@@ -57,16 +53,23 @@ class OperationPublish:
                 raise operation_not_found(operation_id)
             run = await uow.runs.find(operation.operation_id)
             project = await uow.projects.find(operation.project)
+            stored = await uow.worktrees.of_operation(operation_id)
+            item_id = operation.work_item_id
+            item = await uow.work_items.find(item_id) if item_id else None
+            others = await uow.operations.unfinished(item_id)
         actor = None
         try:
             _require_state(operation, in_workflow=in_workflow)
-            repository, base_commit = _place(operation, run, project)
-            branch = branch or self._runner.worktree(operation_id, repository).branch
+            _require_nobody_at_work(operation, others)
+            if run is None or run.base_commit is None or project is None or stored is None:
+                raise LookupError(f"{operation_id} has no worktree or project")
+            repository, base_commit = project.repository(operation.repository), run.base_commit
+            branch = branch or branch_of(operation, item)
             require_other_branch(branch, repository)
             access = await self._access(repository, identity)
             # Whose the credentials of git are is up to the operator, and git does not tell.
             actor = access.actor if access else f"the git credentials of {caller.requester}"
-            worktree = self._runner.worktree(operation_id, repository)
+            worktree = self._runner.worktree(operation_id, stored.place, repository)
             published = await self._publisher.publish(
                 worktree, base_commit, message, branch, access
             )
@@ -77,7 +80,12 @@ class OperationPublish:
         policy = "asked for by an operator, after the operation succeeded"
         if in_workflow:
             policy = "a step of its workflow asked for it"
-        await self._record(caller, operation, "succeeded", actor, summary=summary, policy=policy)
+        await self._record(
+            *(caller, operation, "succeeded", actor),
+            summary=summary,
+            policy=policy,
+            published=published,
+        )
         return published
 
     async def _access(self, repository: RepositorySpec, identity: str | None) -> GitAccess | None:
@@ -94,8 +102,11 @@ class OperationPublish:
         summary: str | None = None,
         policy: str | None = None,
         error: ErrorCode | None = None,
+        published: Published | None = None,
     ) -> None:
         async with self._unit_of_work() as uow:
+            if published:
+                await _remember(uow, operation, published)
             uow.audit.add(
                 AuditRecord(
                     audit_id=self._ids.new(IdPrefix.AUDIT),
@@ -115,6 +126,20 @@ class OperationPublish:
                 )
             )
             await uow.commit()
+
+
+async def _remember(uow: UnitOfWork, operation: Operation, published: Published) -> None:
+    """Store where the work is now, for whoever goes on with it."""
+    worktree = await uow.worktrees.of_operation(operation.operation_id)
+    if worktree:
+        await uow.worktrees.save(replace(worktree, saved_commit=published.commit))
+    if operation.work_item_id and (item := await uow.work_items.find(operation.work_item_id)):
+        await uow.work_items.save(replace(item, branch=published.branch))
+
+
+def branch_of(operation: Operation, item: WorkItem | None) -> str:
+    """Name the branch for the work of an operation: the one its work item has already, if any."""
+    return (item.branch if item else None) or f"mandor/{operation.operation_id}"
 
 
 def require_other_branch(name: str, repository: RepositorySpec) -> None:
@@ -141,9 +166,14 @@ def _require_state(operation: Operation, *, in_workflow: bool) -> None:
     )
 
 
-def _place(
-    operation: Operation, run: OperationRun | None, project: Project | None
-) -> tuple[RepositorySpec, str]:
-    if run is None or run.base_commit is None or project is None:
-        raise LookupError(f"{operation.operation_id} has no worktree or project")
-    return project.repository(operation.repository), run.base_commit
+def _require_nobody_at_work(operation: Operation, others: Sequence[Operation]) -> None:
+    """Keep half of the work of a later operation out of the repository."""
+    for other in others:
+        is_later = other.operation_id != operation.operation_id
+        if is_later and other.state is not OperationState.QUEUED:
+            raise MandorError(
+                ErrorCode.PUBLISH_POLICY_BLOCKED,
+                f"nothing was published: {other.operation_id} is {other.state}, and it works in "
+                "the same worktree",
+                details={"operation": other.operation_id, "state": str(other.state)},
+            )

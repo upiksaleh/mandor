@@ -99,7 +99,9 @@ last output:
 
 `succeeded` only means that the agent ended without an error. Read the changes in the worktree before you use them. mandor never commits for the agent, and an agent in a sandbox may be unable to commit, reach the network, or run every test.
 
-The worktree starts from the newest default branch of `origin`, or from the local one when the clone has no `origin`. Your clone keeps its branch and files. Worktrees are never deleted; remove one you no longer need with `git worktree remove`.
+The worktree starts from the newest default branch of `origin`, or from the local one when the clone has no `origin`. Your clone keeps its branch and files.
+
+`mandor worktree list` shows all worktrees, and what is only there. When you no longer need one, `mandor worktree remove <name>` deletes it. It refuses while something is only there, unless you add `--discard`. Worktrees for an issue or a pull request [go away by themselves](issue-to-pull-request.md#one-worktree-for-everything).
 
 `mandor operation list` shows the 20 newest operations. `mandor audit show <operation>` tells the story of one: who asked for each step, which agent it was for, and why it was allowed.
 
@@ -112,7 +114,7 @@ $ mandor operation publish op_zt5gk5g35aey --message "feat: add the export"
 published mandor/op_zt5gk5g35aey (commits: 1, newest: 4f1c2d9a7b30)
 ```
 
-`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. Give the branch another name with `--branch`; the default branch is refused. A bot can [commit and push instead of you](issue-to-pull-request.md#choose-who-mandor-is). The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
+`--message` commits what is not committed yet, with your git identity. mandor pushes to `origin` with your credentials, only this branch, and never with force. Give the branch another name with `--branch`; the default branch is refused. Work on an issue or a pull request that has a branch already goes there. A bot can [commit and push instead of you](issue-to-pull-request.md#choose-who-mandor-is). The hooks of the repository run, outside any sandbox, so look at changes to files they use as well. When a hook refuses, its message is shown and nothing is pushed.
 
 Only a succeeded operation can be published. Publishing again sends only what is new.
 

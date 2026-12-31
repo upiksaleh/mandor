@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, RootModel
 
 from mandor.plugins.github.identities import Identities
+from mandor.plugins.github.reviews import Reviews, comments_of
 from mandor.plugins.github.settings import ActAs, no_actor, read_settings
-from mandor.plugins.github.webhooks import INSIDERS
 from mandor.sdk import (
     CheckResult,
     CheckStatus,
@@ -23,7 +23,6 @@ from mandor.sdk import (
     NewPullRequest,
     PluginContext,
     Review,
-    ReviewComment,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +33,8 @@ _CLOCKS_DIFFER = timedelta(hours=1)
 _LONGEST_TEXT = 65_536
 _CUT = "\n\n(cut here, there is more)"
 _FOR_ISSUES = {"issues": "write"}
+# GitHub asks for the one that belongs to what somebody comments on, and a number does not tell.
+_FOR_COMMENTS = {"issues": "write", "pull_requests": "write"}
 # Without the second one, GitHub answers that it cannot read the branches.
 _FOR_PULL_REQUESTS = {"pull_requests": "write", "contents": "read"}
 _FOR_REVIEWS = {"pull_requests": "read"}
@@ -49,33 +50,6 @@ class _Item(BaseModel):
 
 
 class _Items(RootModel[list[_Item]]):
-    pass
-
-
-class _User(BaseModel):
-    login: str
-
-
-class _Review(BaseModel):
-    id: int
-    user: _User | None
-    body: str
-    state: str
-    author_association: str
-
-
-class _Reviews(RootModel[list[_Review]]):
-    pass
-
-
-class _ReviewComment(BaseModel):
-    path: str
-    line: int | None = None
-    original_line: int | None = None
-    body: str
-
-
-class _ReviewComments(RootModel[list[_ReviewComment]]):
     pass
 
 
@@ -124,7 +98,7 @@ class GitHubCodeHost:
         if made is None:
             # The repository itself was found. This is how GitHub hides what somebody may not do.
             raise no_actor(f"GitHub does not let {self._identity(request)} do this in {repository}")
-        return _created(item, made)
+        return _created(request, made)
 
     async def find(self, request: CreateRequest, since: datetime) -> Created | None:
         item, repository = request.item, request.repository_ref
@@ -132,7 +106,7 @@ class GitHubCodeHost:
         if isinstance(item, NewPullRequest):
             head = f"{repository.split('/')[0]}:{item.head}"
             async for found in api.entries(repository, "/pulls", _Items, state="open", head=head):
-                return _created(item, found)
+                return _created(request, found)
             return None
         path, filters = "/issues", {"state": "all"}
         if isinstance(item, NewComment):
@@ -141,7 +115,7 @@ class GitHubCodeHost:
         filters["since"] = start.strftime("%Y-%m-%dT%H:%M:%SZ")
         async for found in api.entries(repository, path, _Items, **filters):
             if _hidden(request.marker) in (found.body or ""):
-                return _created(item, found)
+                return _created(request, found)
         return None
 
     async def requested_changes(
@@ -149,24 +123,14 @@ class GitHubCodeHost:
     ) -> Review | None:
         identity = identity or self._act_as.pull_request or self._act_as.default
         api = await self._identities.sign_in(identity, _FOR_REVIEWS)
-        path, newest = f"/pulls/{number}/reviews", None
-        async for review in api.entries(repository_ref, path, _Reviews):
-            if review.state == "CHANGES_REQUESTED" and review.author_association in INSIDERS:
+        newest = None
+        async for review in api.entries(repository_ref, f"/pulls/{number}/reviews", Reviews):
+            if review.state == "CHANGES_REQUESTED" and review.is_by_insider:
                 newest = review
         if newest is None:
             return None
-        path = f"{path}/{newest.id}/comments"
-        return Review(
-            author=f"github:{newest.user.login if newest.user else 'ghost'}",
-            body=newest.body,
-            comments=tuple(
-                [
-                    # A line that is gone by now only has its number from the time of the review.
-                    ReviewComment(path=c.path, line=c.line or c.original_line, body=c.body)
-                    async for c in api.entries(repository_ref, path, _ReviewComments)
-                ]
-            ),
-        )
+        comments = await comments_of(api, repository_ref, number, newest)
+        return Review(author=newest.author, body=newest.body or "", comments=comments)
 
     async def git_access(self, repository_ref: str, identity: str | None) -> GitAccess | None:
         identity = identity or self._act_as.push
@@ -185,9 +149,14 @@ class GitHubCodeHost:
         )
 
     async def _sign_in(self, request: CreateRequest) -> "GitHubApi":
-        is_pull = isinstance(request.item, NewPullRequest)
-        permissions = _FOR_PULL_REQUESTS if is_pull else _FOR_ISSUES
-        return await self._identities.sign_in(self._identity(request), permissions)
+        permissions = {
+            NewIssue: _FOR_ISSUES,
+            NewComment: _FOR_COMMENTS,
+            NewPullRequest: _FOR_PULL_REQUESTS,
+        }
+        return await self._identities.sign_in(
+            self._identity(request), permissions[type(request.item)]
+        )
 
     def _identity(self, request: CreateRequest) -> str:
         chosen = {
@@ -227,10 +196,11 @@ def _text(text: str, end: str = "") -> str:
     return text + end
 
 
-def _created(item: NewItem, found: _Item) -> Created:
+def _created(request: CreateRequest, found: _Item) -> Created:
+    item = request.item
     number = item.number if isinstance(item, NewComment) else found.number
     if number is None:
         raise MandorError(
             ErrorCode.RESOURCE_PROVIDER_UNAVAILABLE, "GitHub gave an answer that mandor cannot read"
         )
-    return Created(number=number, url=found.html_url)
+    return Created(number=number, url=found.html_url, ref=f"{request.repository_ref}#{number}")

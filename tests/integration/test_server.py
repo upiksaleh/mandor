@@ -25,7 +25,7 @@ from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.manifest import MANIFEST_SCHEMA, parse_manifest
 from mandor.log import open_log
-from mandor.plugins.github.webhooks import GitHubWebhooks
+from mandor.plugins.github.events import GitHubEvents
 from mandor.sdk import PluginContext
 from mandor.server.http import BODY_LIMIT, create_app
 
@@ -66,7 +66,7 @@ async def client(ready: Path, log: io.StringIO) -> AsyncGenerator[httpx.AsyncCli
     container = Container(ready)
     async with container.application() as application:
         context = PluginContext(data_path=ready.parent, config_path=ready, environment=os.environ)
-        sources = {"github": GitHubWebhooks(context)}
+        sources = {"github": GitHubEvents(context)}
         with contextlib.redirect_stderr(log):
             logger = open_log()
         server = create_app(
@@ -221,7 +221,7 @@ async def test_webhook_is_refused_while_there_is_no_secret(
 ) -> None:
     context = PluginContext(data_path=ready.parent, config_path=ready, environment={})
     async with Container(ready).application() as application:
-        sources = {"github": GitHubWebhooks(context)}
+        sources = {"github": GitHubEvents(context)}
         ids = Container(ready).ids
         server = create_app(application, sources, ids, open_log(), parse_manifest, MANIFEST_SCHEMA)
         transport = httpx.ASGITransport(app=server)

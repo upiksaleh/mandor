@@ -32,6 +32,8 @@ mandor = "mandor.cli.main:app"
 # The plugins that come with mandor are found the same way as all others.
 [project.entry-points."mandor.plugins"]
 builtin = "mandor.plugins.builtin:plugin"
+claude_code = "mandor.plugins.claude_code:plugin"
+codex = "mandor.plugins.codex:plugin"
 github = "mandor.plugins.github:plugin"
 local_runner = "mandor.plugins.local_runner:plugin"
 push_branch = "mandor.plugins.push_branch:plugin"

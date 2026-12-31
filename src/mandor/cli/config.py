@@ -18,6 +18,6 @@ def validate(ctx: typer.Context) -> None:
     container = container_of(ctx)
     path = container.load_config().path
     for rule in asyncio.run(container.load_definitions()).workflows.values():
-        for warning in rule.engine_workflow.warnings if rule.engine_workflow else ():
+        for warning in rule.warnings:
             typer.echo(f"warning: {warning}")
     typer.echo(f"{path}: valid")

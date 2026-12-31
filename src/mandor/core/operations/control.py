@@ -52,6 +52,14 @@ class OperationControl:
                 or await uow.snapshots.find(operation.operation_id) is None
             ):
                 raise transition_invalid(operation.operation_id, operation.state, to)
+            worktree = await uow.worktrees.of_operation(operation.operation_id)
+            if worktree and worktree.is_given_up:
+                raise MandorError(
+                    ErrorCode.STATE_TRANSITION_INVALID,
+                    f"operation {operation.operation_id} cannot go on, because its worktree "
+                    f"{worktree.name} was removed; start a new operation",
+                    details={"operation": operation.operation_id, "worktree": worktree.name},
+                )
             if approval and approval.state is ApprovalState.EXPIRED:
                 to = OperationState.AWAITING_APPROVAL
                 uow.approvals.add(
@@ -59,7 +67,8 @@ class OperationControl:
                         self._ids.new(IdPrefix.APPROVAL),
                         operation,
                         self._clock.now(),
-                        approval.gate,
+                        gate=approval.gate,
+                        reason=approval.reason,
                     )
                 )
             return await self._change(uow, operation, to, "resume_operation", caller)

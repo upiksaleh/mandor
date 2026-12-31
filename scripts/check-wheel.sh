@@ -41,11 +41,12 @@ steps_of() {
 			is_yaml = /yaml$/
 			is_shown = is_yaml || /sh$/
 			is_first = is_yaml
+			indent = index($0, "`")
 			next
 		}
 		!is_shown || /uv tool install/ { next }
 		{
-			sub(/^   /, "")
+			$0 = substr($0, indent)
 			while (sub(/\\$/, "") && (getline more) > 0) { sub(/^ +/, "", more); $0 = $0 more }
 			gsub("/home/ada/app", clone)
 			gsub(/op_[a-z2-7]+/, "$operation")
@@ -95,12 +96,21 @@ until [ -x "$folder/github/bin/mandor" ]; do sleep 0.1; done
 cp "$folder/github/github-app.pem" "$HOME/.config/mandor/"
 cat >"$folder/venv/bin/claude" <<'AGENT'
 #!/bin/sh
-case $2 in
-*"write a short plan"*) printf 'Branch: feat/12-say-goodbye\nCommit: feat: say goodbye\n' ;;
-*) echo goodbye >goodbye.txt ;;
+for session; do :; done
+case $(cat) in
+*"write a short plan"*) answer='Branch: feat/12-say-goodbye\nCommit: feat: say goodbye' ;;
+*) echo goodbye >goodbye.txt; answer=Done ;;
 esac
+printf '{"is_error":false,"result":"%s","session_id":"%s"}\n' "$answer" "$session"
 AGENT
-printf '#!/bin/sh\necho "VERDICT: APPROVED"\n' >"$folder/venv/bin/codex"
+cat >"$folder/venv/bin/codex" <<'AGENT'
+#!/bin/sh
+cat >/dev/null
+cat <<'END'
+{"type":"thread.started","thread_id":"1"}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"verdict\":\"approve\",\"summary\":\"Fine.\",\"findings\":[]}"}}
+END
+AGENT
 chmod +x "$folder/venv/bin/codex"
 PATH="$folder/github/bin:$PATH"
 mandor worker run &

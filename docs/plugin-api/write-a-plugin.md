@@ -35,6 +35,7 @@ The plugin API has version 0. Any release of mandor may change it.
    | `event_sources` | `EventSource` | `provider` of a repository in `mandor.yaml`, and the address `/webhooks/<name>` |
    | `resource_providers` | `ResourceProvider` | `provider` under `resources` in `mandor.yaml` |
    | `code_hosts` | `CodeHost` | `provider` of a repository in `mandor.yaml` |
+   | `agent_clients` | `AgentClient` | `client` in `.mandor/agent-profiles/*.yaml` with version 2 |
 
    mandor calls the class with a `PluginContext`. Import from `mandor.sdk` only: every other module can change without notice.
 
@@ -64,7 +65,9 @@ The plugin API has version 0. Any release of mandor may change it.
 
 ```console
 $ mandor plugin list
-builtin (mandor 0.1.0): workflow engine builtin
+builtin (mandor 0.1.0): workflow engine builtin, agent client command
+claude_code (mandor 0.1.0): agent client claude-code
+codex (mandor 0.1.0): agent client codex
 github (mandor 0.1.0): event source github, resource provider github, code host github
 local_runner (mandor 0.1.0): runner local
 push_branch (mandor 0.1.0): publisher push_branch
@@ -104,6 +107,20 @@ A `ResourceProvider` lets mandor keep something at a vendor the way it is declar
 | `apply` | Sends the changes of a plan, as one change |
 
 mandor decides everything else: who owns a resource, when to ask for confirmation, in which order things happen, and what is written to the audit log. `tests/contract/test_resource_providers.py` holds what it expects of every provider. Add a case for yours to run it.
+
+## Let steps ask another agent
+
+An `AgentClient` lets [`mandor agent run`](../operations/multi-step-workflows.md#ask-an-agent-in-a-step) work with one more kind of agent. An agent that needs neither sessions nor a count of its tokens can do without one: `client: command` runs any program.
+
+| Method | What it does |
+| --- | --- |
+| `remembers` | Whether the agent can go on with an earlier session. If not, a profile with `session` is refused |
+| `check` | Refuses settings of a profile that the agent has no use for |
+| `command` | Builds the command for one turn. The prompt arrives on standard input |
+| `session_in` | Finds the name of the session in a line of the output, while the agent still works. So the work can go on even after somebody stopped the agent halfway |
+| `read` | Finds the answer and the tokens in the whole output, or raises what the agent says about a failure |
+
+mandor runs the command in the worktree of the operation, with the environment and the time limit of the profile. It checks the form of the answer, asks again when that is wrong, and decides which session to go on with.
 
 ## Good to know
 

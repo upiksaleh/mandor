@@ -47,12 +47,21 @@ class GitHubSettings(BaseModel):
         default=None, validate_default=True
     )
     act_as: ActAs = ActAs()
+    events: Literal["webhook", "poll"] = "webhook"
+    """Whether GitHub sends what happens there, or mandor asks for it as the bot."""
 
     @field_validator("credential_ref")
     @classmethod
     def _is_there_for_an_app(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None and info.data.get("client_id"):
             raise ValueError("Field required, because client_id names a GitHub App")
+        return value
+
+    @field_validator("events")
+    @classmethod
+    def _can_ask(cls, value: str, info: ValidationInfo) -> str:
+        if value == "poll" and not info.data.get("credential_ref"):
+            raise ValueError("mandor can only ask GitHub with a credential_ref")
         return value
 
 

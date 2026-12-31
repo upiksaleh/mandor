@@ -1,4 +1,5 @@
 import asyncio
+import signal
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
@@ -7,10 +8,18 @@ import typer
 
 from mandor.app import Container
 from mandor.cli.context import container_of
+from mandor.cli.start import (
+    InputFileOption,
+    InputOption,
+    read_inputs,
+    read_standard_input,
+)
 from mandor.core.agents.model import AgentClient, AgentManifest
 from mandor.core.agents.service import AgentDetails, RegisteredAgent
+from mandor.core.turns.service import AskAgent
+from mandor.sdk.errors import ErrorCode, MandorError
 
-agent_app = typer.Typer(help="Register and inspect agents.", no_args_is_help=True)
+agent_app = typer.Typer(help="Register, inspect, and ask agents.", no_args_is_help=True)
 
 
 @agent_app.command()
@@ -72,6 +81,53 @@ async def _replace_token(container: Container, agent: str) -> str:
 def _print_token(token: str) -> None:
     typer.echo("its token, which mandor cannot show again:")
     typer.echo(token)
+
+
+@agent_app.command()
+def run(
+    ctx: typer.Context,
+    profile: Annotated[str, typer.Argument(help="Name of a file in `.mandor/agent-profiles`.")],
+    prompt: Annotated[
+        str | None,
+        typer.Option(help="Name of a file in `.mandor/prompts`. Default: standard input."),
+    ] = None,
+    inputs: InputOption = None,
+    input_files: InputFileOption = None,
+) -> None:
+    """Ask an agent, and print nothing but its answer. Only a step of a workflow can do this.
+
+    The agent works in the worktree of the operation. Its profile says which program it is, and
+    which form the answer has to have.
+    """
+    container = container_of(ctx)
+    operation = container.operation_of_workflow(
+        ErrorCode.RUNNER_UNAVAILABLE, "ask an agent", "use a step of type prompt instead"
+    )
+    if operation is None:
+        raise MandorError(
+            ErrorCode.RUNNER_UNAVAILABLE,
+            "only a step of a workflow can ask an agent like this, because the agent works in the "
+            "worktree of its operation",
+        )
+    if prompt is None and (inputs or input_files):
+        raise typer.BadParameter("--input and --input-file belong to --prompt")
+    command = AskAgent(
+        operation_id=operation,
+        profile=profile,
+        text=None if prompt else read_standard_input(),
+        prompt=prompt,
+        inputs=read_inputs(inputs or [], input_files or []),
+    )
+
+    async def ask() -> str:
+        halt = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for number in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(number, halt.set)
+        async with container.application() as application:
+            return await application.turns.ask(command, container.caller, halt)
+
+    typer.echo(asyncio.run(ask()))
 
 
 @agent_app.command("list")

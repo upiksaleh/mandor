@@ -34,6 +34,8 @@ class Approval:
     requester: str
     created_at: datetime
     expires_at: datetime
+    reason: str | None = None
+    """Why mandor asks, when the workflow alone does not say so."""
     gate: Gate | None = None
     state: ApprovalState = ApprovalState.PENDING
     approver: str | None = None
@@ -43,7 +45,12 @@ class Approval:
 
 
 def request_approval(
-    approval_id: str, operation: Operation, at: datetime, gate: Gate | None = None
+    approval_id: str,
+    operation: Operation,
+    at: datetime,
+    *,
+    gate: Gate | None = None,
+    reason: str | None = None,
 ) -> Approval:
     return Approval(
         approval_id=approval_id,
@@ -51,6 +58,7 @@ def request_approval(
         requester=operation.requester,
         created_at=at,
         expires_at=at + LIFETIME,
+        reason=reason,
         gate=gate,
     )
 

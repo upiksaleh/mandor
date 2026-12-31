@@ -15,7 +15,7 @@ Without it, agents run as you. Their sandbox keeps them from approving their own
 
 It does not keep them from the network, from what every user of the server can read, or from the accounts they are signed in to. All agents share this user, so one can also reach the work of another, and its token for mandor if it has one. That is why the sandbox options in the agent profiles are still worth keeping.
 
-One thing no longer works then: the steps of a workflow [cannot act on GitHub](issue-to-pull-request.md#before-you-start), because they have no access to mandor either. You can still publish what the agents did, and open the pull request yourself.
+Two things no longer work then, because the steps of a workflow have no access to mandor either: they cannot [act on GitHub](issue-to-pull-request.md#before-you-start), nor [ask an agent](multi-step-workflows.md#ask-an-agent-in-a-step) with `mandor agent run`. So the examples `issue-to-pr` and `revise-pr` need agents that run as you. You can still publish what the agents did, and open the pull request yourself.
 
 Your clones stay yours. mandor gives the agents a repository of their own in `/home/mandor-agent/mandor/`, and takes the result back only when you publish it. So this user needs no access to GitHub, also for a private repository.
 
@@ -117,6 +117,8 @@ The worker fetches from GitHub without you, so your credentials must work withou
 
 ## Let GitHub in
 
+Skip this if mandor [asks GitHub](github-labels.md) what happened there. Then nobody outside has to reach the server.
+
 mandor only listens on the server itself. Put a web server with HTTPS in front of it that forwards nothing but `/webhooks/`. The other addresses are for [agents that ask mandor](connect-an-agent.md), and those stay on the server or come through SSH. With [Caddy](https://caddyserver.com/docs/), which also takes care of the certificate, this is the whole `Caddyfile`:
 
 ```text
@@ -130,7 +132,7 @@ mandor.example.com {
 }
 ```
 
-Then [add the trigger and the webhook](github-labels.md), with the address `https://mandor.example.com/webhooks/github` and the secret from `/etc/mandor/server.env`.
+Then [add the trigger](github-labels.md) and [the webhook](github-labels.md#let-github-send-webhooks), with the address `https://mandor.example.com/webhooks/github` and the secret from `/etc/mandor/server.env`.
 
 ## Check the result
 
@@ -151,11 +153,7 @@ sudo -u mandor-agent git -C <worktree> diff
 
 You [publish](first-run.md#publish-the-result) as before: `mandor-agent` makes the commit, with your name and email address, and mandor pushes it from your clone, with your credentials. Only the `pre-push` hook of your clone runs for that. It sees the files of your clone, not those of the worktree.
 
-Worktrees are never deleted by themselves. Remove one you no longer need:
-
-```sh
-sudo -u mandor-agent rm -rf <worktree>
-```
+They are in `/home/mandor-agent/mandor/worktrees/`, whatever `folder` says under `runner.worktrees`. [`mandor worktree`](first-run.md#check-the-result) lists and removes them as usual.
 
 ## Good to know
 

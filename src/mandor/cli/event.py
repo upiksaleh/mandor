@@ -18,7 +18,7 @@ def _group() -> None:
 
 @event_app.command("list")
 def list_events(ctx: typer.Context) -> None:
-    """Show the 20 newest events: ID, time, work item, new labels, project, and what came of it."""
+    """Show the 20 newest events: ID, time, work item, what happened, project, and the outcome."""
 
     async def run() -> Sequence[ListedEvent]:
         async with container_of(ctx).application() as application:
@@ -30,11 +30,13 @@ def list_events(ctx: typer.Context) -> None:
 
 def _render(listed: ListedEvent) -> list[str]:
     event = listed.event
+    # Such as "changes requested". A label can be gone again when mandor asks for it.
+    kind = event.event_type.rpartition(".")[2].replace("_", " ")
     head = (
         event.event_id,
         event.received_at.isoformat(timespec="seconds"),
         event.external_ref,
-        ", ".join(event.added) or "no new label",
+        ", ".join(event.added) or ("no new label" if kind == "labeled" else kind),
         listed.project or "no project",
     )
     results = ["waiting"]

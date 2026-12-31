@@ -20,6 +20,7 @@ from mandor.core.agents.service import AgentService
 from mandor.core.approvals.service import ApprovalService
 from mandor.core.caller import Caller
 from mandor.core.clock import Clock, SystemClock
+from mandor.core.events.polling import EventPolling
 from mandor.core.events.service import EventService
 from mandor.core.ids import IdGenerator, IdPrefix, RandomIdGenerator
 from mandor.core.operations.control import OperationControl
@@ -31,15 +32,19 @@ from mandor.core.resources.declarations import check_specs, choose
 from mandor.core.resources.model import ResourceDeclaration
 from mandor.core.resources.prompts import resource_fields
 from mandor.core.resources.service import ResourceService
+from mandor.core.turns.service import TurnService
 from mandor.core.unit_of_work import UnitOfWorkFactory
 from mandor.core.workflows.model import DefinitionLoader, Definitions
+from mandor.core.worktrees.service import WorktreeService
 from mandor.doctor import DoctorReport, diagnose, diagnose_broken
 from mandor.log import open_log
 from mandor.registry import Extensions, LoadedPlugin, extensions, load_plugins
 from mandor.sdk.check import CheckStatus
 from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.event_source import EventType
 from mandor.sdk.plugin import PluginContext
 from mandor.sdk.resource_provider import ResourceCapabilities
+from mandor.sdk.runner import Runner
 from mandor.sdk.workflow_engine import OPERATION_VARIABLE
 from mandor.storage.database import open_engine
 from mandor.storage.schema import MigrationResult, migrate, require_current_schema
@@ -80,6 +85,8 @@ class Application:
     operations: OperationQueries
     projects: ProjectService
     resources: ResourceService
+    turns: TurnService
+    worktrees: WorktreeService
 
 
 class Container:
@@ -97,15 +104,18 @@ class Container:
     def load_config(self) -> LoadedConfig:
         return load_config(self.config_path)
 
-    def operation_of_workflow(self) -> str | None:
-        """Return the operation whose workflow runs this command, if one does."""
+    def operation_of_workflow(self, code: ErrorCode, wish: str, advice: str) -> str | None:
+        """Return the operation whose workflow runs this command, if one does.
+
+        The rest is for the error when agents have a user of their own.
+        """
         operation_id = os.environ.get(OPERATION_VARIABLE)
         if operation_id and self.load_config().run_as:
             # Told here, because this user would only learn that it cannot open the database.
             raise MandorError(
-                ErrorCode.ACTOR_NOT_AVAILABLE,
-                "a workflow cannot act on GitHub while `run_as` is set under `runner`: its steps "
-                "run as that user, who has no access to mandor; run the command yourself instead",
+                code,
+                f"a workflow cannot {wish} while `run_as` is set under `runner`: its steps run as "
+                f"that user, who has no access to mandor; {advice}",
             )
         return operation_id or None
 
@@ -140,6 +150,8 @@ class Container:
             found.workflow_engines,
             found.resource_providers,
             found.code_hosts,
+            found.event_sources,
+            found.agent_clients,
             lambda: asyncio.run(_load_definitions(config)),
         )
 
@@ -165,16 +177,26 @@ class Container:
                     self.clock,
                     self.ids,
                     requester=self.caller.requester,
-                    runner=runner.name,
+                    runner=runner,
+                    rules=config.worktree_rules,
                 )
-                events = self._events(config, unit_of_work)
-                yield Worker(leases, events.dispatch, runner, found.workflow_engines, open_log())
+                events = self._events(config, unit_of_work, self._actions(unit_of_work, found))
+                worktrees = self._worktrees(config, unit_of_work, runner)
+                yield Worker(
+                    leases,
+                    events.dispatch,
+                    runner,
+                    found.workflow_engines,
+                    open_log(),
+                    tidy=partial(worktrees.tidy, self.caller),
+                )
 
     @asynccontextmanager
     async def server(self) -> AsyncGenerator["HttpServer"]:
         """Listen for as long as the server is used."""
         # Imported here, because this alone takes longer than most commands.
         from mandor.server.http import HttpServer, create_app, listen
+        from mandor.server.poller import Poller
 
         async with self._database() as (config, found, unit_of_work):
             log = open_log()
@@ -188,9 +210,11 @@ class Container:
                 parse_manifest,
                 MANIFEST_SCHEMA,
             )
+            polling = EventPolling(unit_of_work, application.events, self.clock, self.ids)
+            poller = Poller(polling, found.event_sources, log)
             settings = config.settings.server
             with closing(listen(settings.host, settings.port)) as listener:
-                yield HttpServer(app, listener, log)
+                yield HttpServer(app, listener, poller, log)
 
     def _application(
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, found: Extensions
@@ -198,37 +222,59 @@ class Container:
         runner = found.runners[_RUNNER]
         operations = OperationQueries(unit_of_work, runner, found.workflow_engines)
         parts = (unit_of_work, self.clock, self.ids)
-        publish = OperationPublish(
+        actions = self._actions(unit_of_work, found)
+        return Application(
+            actions=actions,
+            agents=AgentService(*parts),
+            approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
+            events=self._events(config, unit_of_work, actions),
+            operation_control=OperationControl(*parts),
+            operation_publish=self._publish(unit_of_work, found),
+            operation_start=self._operation_start(config, unit_of_work),
+            operations=operations,
+            projects=ProjectService(*parts),
+            resources=ResourceService(unit_of_work, found.resource_providers, self.clock, self.ids),
+            turns=TurnService(
+                unit_of_work, _loader(config), found.agent_clients, runner, self.clock, self.ids
+            ),
+            worktrees=self._worktrees(config, unit_of_work, runner),
+        )
+
+    def _publish(self, unit_of_work: UnitOfWorkFactory, found: Extensions) -> OperationPublish:
+        return OperationPublish(
             unit_of_work,
-            runner,
+            found.runners[_RUNNER],
             found.publishers[_PUBLISHER],
             found.code_hosts,
             self.clock,
             self.ids,
         )
-        return Application(
-            actions=ActionService(
-                unit_of_work, found.code_hosts, publish, runner, self.clock, self.ids
-            ),
-            agents=AgentService(*parts),
-            approvals=ApprovalService(unit_of_work, operations, self.clock, self.ids),
-            events=self._events(config, unit_of_work),
-            operation_control=OperationControl(*parts),
-            operation_publish=publish,
-            operation_start=self._operation_start(config, unit_of_work),
-            operations=operations,
-            projects=ProjectService(*parts),
-            resources=ResourceService(unit_of_work, found.resource_providers, self.clock, self.ids),
+
+    def _actions(self, unit_of_work: UnitOfWorkFactory, found: Extensions) -> ActionService:
+        return ActionService(
+            unit_of_work,
+            found.code_hosts,
+            self._publish(unit_of_work, found),
+            found.runners[_RUNNER],
+            self.clock,
+            self.ids,
         )
+
+    def _worktrees(
+        self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, runner: Runner
+    ) -> WorktreeService:
+        return WorktreeService(unit_of_work, runner, config.worktree_rules, self.clock, self.ids)
 
     def _operation_start(
         self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory
     ) -> OperationStart:
         return OperationStart(unit_of_work, _loader(config), self.clock, self.ids)
 
-    def _events(self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory) -> EventService:
+    def _events(
+        self, config: LoadedConfig, unit_of_work: UnitOfWorkFactory, actions: ActionService
+    ) -> EventService:
         start = self._operation_start(config, unit_of_work)
-        return EventService(unit_of_work, start, _loader(config), self.clock, self.ids)
+        return EventService(unit_of_work, start, actions, _loader(config), self.clock, self.ids)
 
     @asynccontextmanager
     async def _database(
@@ -260,12 +306,14 @@ def _extensions(config: LoadedConfig) -> Extensions:
         config_path=config.path,
         environment=os.environ,
         run_as=config.run_as,
+        worktrees_path=config.worktrees_path,
     )
     return extensions(load_plugins(config.enabled_plugins), context, config.plugin_settings)
 
 
-def _event_types(found: Extensions) -> set[str]:
-    return {name for source in found.event_sources.values() for name in source.event_types}
+def _event_types(found: Extensions) -> dict[str, EventType]:
+    sources = found.event_sources.values()
+    return {event.name: event for source in sources for event in source.event_types}
 
 
 async def _check_sources(
@@ -277,7 +325,8 @@ async def _check_sources(
         if result.status is not CheckStatus.FAIL:
             continue
         workflows = (await _loader(config)()).workflows.values()
-        if any(rule.trigger and rule.trigger.event in source.event_types for rule in workflows):
+        known = {event.name for event in source.event_types}
+        if any(rule.trigger and rule.trigger.event in known for rule in workflows):
             raise MandorError(ErrorCode.CONFIG_INVALID, result.message)
         log.warning("webhooks_refused", source=name, reason=result.message)
 
@@ -298,6 +347,7 @@ async def _load_definitions(config: LoadedConfig) -> Definitions:
         config.definitions_path,
         config.settings.defaults.workflow_engine,
         found.workflow_engines,
+        found.agent_clients,
         _event_types(found),
         resource_fields(declared, await _capabilities(found)),
     )

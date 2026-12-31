@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from fake_github import CLIENT_ID, TOKEN, Access
+from places import RULES, begin
 from typer.testing import CliRunner
 
 from mandor.app import current_os_user
@@ -119,18 +120,16 @@ class Site:
         async def start() -> None:
             config = load_config(self.config_file)
             engine = open_engine(config.database_path)
+            runner = LocalRunner(config.data_path, os.environ)
             leases = OperationLeases(
                 partial(SqlUnitOfWork, engine),
                 SystemClock(),
                 RandomIdGenerator(),
                 requester="tester",
-                runner="local",
+                runner=runner,
+                rules=RULES,
             )
-            claim = await leases.claim()
-            assert claim is not None
-            runner = LocalRunner(config.data_path, os.environ)
-            base = await runner.prepare(operation, claim.repository, asyncio.Event())
-            await leases.record(claim.lease, base_commit=base)
+            await begin(leases, runner)
             await engine.dispose()
 
         asyncio.run(start())
@@ -235,10 +234,10 @@ def test_audit_tells_where_it_is_and_not_what_it_says(
     assert "    agent: claude\n    runner: local\n" in audit
     assert "    policy: a step of its workflow asked for it\n" in audit
     assert SECRET_WORDS not in audit
-    everything = b"".join(
-        file.read_bytes() for file in (site.folder / "var").glob("mandor.db*") if file.is_file()
-    )
-    assert SECRET_WORDS.encode() not in everything
+    tables = [name for (name,) in site.query("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    found = [name for name in tables if SECRET_WORDS in str(site.query(f"SELECT * FROM {name}"))]
+    # A pull request is a work item from now on, and those are known by their title.
+    assert found == (["work_items"] if kind == "pr" else [])
 
 
 def test_missing_login_stops_only_the_action_that_needs_it(site: Site, operation: str) -> None:

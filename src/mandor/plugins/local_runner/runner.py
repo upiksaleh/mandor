@@ -4,15 +4,16 @@ import os
 import signal
 import subprocess
 import tempfile
-from asyncio import Event
+from asyncio import Event, create_task, timeout
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from functools import partial
 from io import FileIO
 from pathlib import Path
 from typing import IO
 
 from mandor.plugins.local_runner import process as processes
-from mandor.plugins.local_runner.git import AgentRepository, GitClone
+from mandor.plugins.local_runner.git import AgentRepository, GitClone, Location
 from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk import (
     CONFIG_VARIABLE,
@@ -23,11 +24,14 @@ from mandor.sdk import (
     ErrorCode,
     GitAccess,
     MandorError,
+    OnLine,
     OnStart,
+    Prepared,
     ProcessIdentity,
     RepositorySpec,
     RunReport,
     RunRequest,
+    WorktreePlace,
 )
 
 _BASE_ENVIRONMENT = (
@@ -44,6 +48,8 @@ _BASE_ENVIRONMENT = (
 _FETCH_SECONDS = 120
 _REPORT_SECONDS = 10
 _PROBE_SECONDS = 10
+_FOLLOW_SECONDS = 0.5
+_FOLLOW_BYTES = 1024 * 1024
 _TAIL_LINES = 40
 _TAIL_BYTES = 64 * 1024
 
@@ -78,7 +84,7 @@ class LocalWorktree:
 
     def __init__(
         self,
-        path: Path,
+        at: Location,
         side_path: Path,
         branch: str,
         log: Path,
@@ -87,7 +93,8 @@ class LocalWorktree:
         grace_seconds: float,
         user: AgentUser | None,
     ) -> None:
-        self.path = path
+        self.path = at.path
+        self._at = at
         self.side_path = side_path
         self.branch = branch
         self._log = log
@@ -107,10 +114,21 @@ class LocalWorktree:
             raise failed(f"{request.label} {program} ended with {how}")
 
     async def capture(
-        self, request: RunRequest, on_start: OnStart | None, halt: Event
+        self,
+        request: RunRequest,
+        on_start: OnStart | None,
+        halt: Event,
+        on_line: OnLine | None = None,
     ) -> tuple[int, str]:
         with tempfile.TemporaryFile() as output:
-            code = await self._run(request, on_start, halt, output)
+            ended = Event()
+            follower = create_task(_follow(output, on_line, ended)) if on_line else None
+            try:
+                code = await self._run(request, on_start, halt, output)
+            finally:
+                ended.set()
+                if follower:
+                    await follower
             output.seek(0)
             return code, output.read().decode(errors="replace")
 
@@ -118,18 +136,22 @@ class LocalWorktree:
         self, *arguments: str, timeout_seconds: float, halt: Event | None = None
     ) -> tuple[int, str, str]:
         git = self._open_git(timeout_seconds, halt or Event())
-        return await git.run_in(self.path, *arguments)
+        return await git.run_in(self._at, *arguments)
 
     async def changes(self, base_commit: str, *, timeout_seconds: float) -> Changes:
         if self._is_gone():
             raise self._gone()
-        return await self._open_git(timeout_seconds, Event()).changes(self.path, base_commit)
+        return await self._open_git(timeout_seconds, Event()).changes(self._at, base_commit)
 
     async def push(
         self, commit: str, branch: str, access: GitAccess | None, *, timeout_seconds: float
     ) -> tuple[int, str, str]:
         git = self._open_git(timeout_seconds, Event())
-        return await git.push(self.path, commit, branch, access)
+        return await git.push(self._at, commit, branch, access)
+
+    def note(self, title: str, text: str) -> None:
+        with _open_log(self._log) as log:
+            log.write(f"[mandor] {title}:\n{text.rstrip()}\n".encode())
 
     def _is_gone(self) -> bool:
         # The folder of another user cannot be looked at. Entering it tells the same later.
@@ -187,7 +209,7 @@ class LocalWorktree:
 
 
 class LocalRunner:
-    """Runs agents on this machine, each in a git worktree of its own.
+    """Runs agents on this machine, in git worktrees.
 
     With `run_as`, everything about them belongs to that system user and is kept in its home.
     """
@@ -200,6 +222,7 @@ class LocalRunner:
         environment: Mapping[str, str],
         *,
         run_as: str | None = None,
+        worktrees_path: Path | None = None,
         grace_seconds: float = 10,
         fetch_seconds: float = _FETCH_SECONDS,
     ) -> None:
@@ -209,22 +232,65 @@ class LocalRunner:
         self._fetch_seconds = fetch_seconds
         self._user = AgentUser(run_as, environment) if run_as else None
         self._base = self._user.home / "mandor" if self._user else data_path
+        self._worktrees = self._base / "worktrees"
+        if worktrees_path and self._user is None:
+            self._worktrees = worktrees_path
 
-    async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
-        worktree = self.worktree(operation_id, repository)
+    def path_for(self, name: str) -> str | None:
+        path = self._worktrees / name
+        # Nobody but mandor puts anything in the folder it has in the home of another user.
+        if self._user is None and os.path.lexists(path):
+            return None
+        return str(path)
+
+    async def prepare(
+        self,
+        place: WorktreePlace,
+        repository: RepositorySpec,
+        branch: str | None,
+        saved: str | None,
+        halt: Event,
+    ) -> Prepared:
+        at, start = self._locate(place), branch or repository.default_branch
         git = self._open_git(repository, self._fetch_seconds, halt)
         try:
+            if saved and await git.has_worktree(at):
+                return Prepared(place=place, commit=await git.move_worktree(at, start, saved))
             if self._user is None:
-                worktree.path.parent.mkdir(mode=0o700, exist_ok=True)
-            return await git.add_worktree(worktree.path, worktree.branch)
+                at.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            git_name, commit = await git.add_worktree(at, place.branch, start)
         except OSError as error:
-            raise failed(f"cannot create the worktree {worktree.path}: {error.strerror}") from error
+            raise failed(f"cannot create the worktree {at.path}: {error.strerror}") from error
+        return Prepared(place=replace(place, git_name=git_name), commit=commit)
 
-    def worktree(self, operation_id: str, repository: RepositorySpec) -> LocalWorktree:
+    async def unsaved(
+        self, place: WorktreePlace, repository: RepositorySpec, saved: str
+    ) -> Changes:
+        at = self._locate(place)
+        git = self._open_git(repository, _REPORT_SECONDS, Event())
+        if not await git.has_worktree(at):
+            return Changes(commits=0, uncommitted=())
+        return await git.changes(at, saved)
+
+    async def remove(self, place: WorktreePlace, repository: RepositorySpec) -> None:
+        at = self._locate(place)
+        try:
+            await self._open_git(repository, self._fetch_seconds, Event()).remove_worktree(at)
+        except OSError as error:
+            raise failed(f"cannot delete the worktree {at.path}: {error.strerror}") from error
+
+    def _locate(self, place: WorktreePlace) -> Location:
+        # Before mandor remembered the place, every worktree was in this folder.
+        path = Path(place.path) if place.path else self._base / "worktrees" / place.git_name
+        return Location(path, place.git_name)
+
+    def worktree(
+        self, operation_id: str, place: WorktreePlace, repository: RepositorySpec
+    ) -> LocalWorktree:
         return LocalWorktree(
-            self._base / "worktrees" / operation_id,
+            self._locate(place),
             self._base / "workflows" / operation_id,
-            f"mandor/{operation_id}",
+            place.branch,
             self._log(operation_id),
             partial(self._open_git, repository),
             self._environment,
@@ -269,9 +335,13 @@ class LocalRunner:
         await processes.stop_leftover(process, stop_signal, self._grace_seconds, self._user)
 
     async def report(
-        self, operation_id: str, repository: RepositorySpec, base_commit: str
+        self,
+        operation_id: str,
+        place: WorktreePlace,
+        repository: RepositorySpec,
+        base_commit: str,
     ) -> RunReport:
-        worktree, log = self.worktree(operation_id, repository), self._log(operation_id)
+        worktree, log = self.worktree(operation_id, place, repository), self._log(operation_id)
         changes = None
         with contextlib.suppress(MandorError):
             changes = await worktree.changes(base_commit, timeout_seconds=_REPORT_SECONDS)
@@ -285,6 +355,23 @@ class LocalRunner:
 
     def _log(self, operation_id: str) -> Path:
         return self._data_path / "logs" / f"{operation_id}.log"
+
+
+async def _follow(output: IO[bytes], on_line: OnLine, ended: Event) -> None:
+    """Pass on the lines of a command while it writes them, and the rest once it has ended."""
+    position, rest = 0, b""
+    while not ended.is_set():
+        with contextlib.suppress(TimeoutError):
+            async with timeout(_FOLLOW_SECONDS):
+                await ended.wait()
+        # Moving in the file would also move the place where the command goes on writing.
+        while found := os.pread(output.fileno(), _FOLLOW_BYTES, position):
+            position += len(found)
+            *lines, rest = (rest + found).split(b"\n")
+            for line in lines:
+                await on_line(line.decode(errors="replace"))
+    if rest:
+        await on_line(rest.decode(errors="replace"))
 
 
 def _open_log(path: Path) -> FileIO:

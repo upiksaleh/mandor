@@ -24,8 +24,28 @@ class ProcessIdentity:
 
 
 OnStart = Callable[[ProcessIdentity], Awaitable[None]]
+OnLine = Callable[[str], Awaitable[None]]
 Probe = Callable[[tuple[str, ...]], tuple[int, str]]
 """Runs a harmless command the way an agent is run. See `Runner.probe`."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorktreePlace:
+    """Where a worktree is. It stays there, whatever becomes of the configuration."""
+
+    path: str | None
+    """Missing for one from before mandor remembered this. The runner still knows the place."""
+    git_name: str
+    """What git calls the worktree inside of the repository. Empty until there is one."""
+    branch: str
+    """A branch that only this worktree has."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Prepared:
+    place: WorktreePlace
+    commit: str
+    """What the operation starts from."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -75,7 +95,7 @@ class GitAccess:
 
 
 class Worktree(Protocol):
-    """The folder of one operation, with a branch of its own.
+    """A folder with a branch of its own, for one operation after the other.
 
     It may belong to another system user, the one agents run as. Then mandor can neither read
     nor write it, so work on files with commands. Failures are `RUNNER_EXECUTION_FAILED`;
@@ -101,11 +121,16 @@ class Worktree(Protocol):
         ...
 
     async def capture(
-        self, request: RunRequest, on_start: OnStart | None, halt: Event
+        self,
+        request: RunRequest,
+        on_start: OnStart | None,
+        halt: Event,
+        on_line: OnLine | None = None,
     ) -> tuple[int, str]:
         """Return the exit code and standard output, for a command that reports in a format.
 
-        To end it early, it is interrupted like with Ctrl-C. An unknown command raises
+        `on_line` gets every line soon after it was written, also of a command that never gets to
+        its end. To end it early, it is interrupted like with Ctrl-C. An unknown command raises
         `FileNotFoundError`.
         """
         ...
@@ -131,6 +156,10 @@ class Worktree(Protocol):
 
     async def changes(self, base_commit: str, *, timeout_seconds: float) -> Changes: ...
 
+    def note(self, title: str, text: str) -> None:
+        """Add something to the log of the operation that no command has written there."""
+        ...
+
 
 class Runner(Protocol):
     """Runs commands for operations. Failures and `halt` are those of `Worktree`."""
@@ -142,14 +171,43 @@ class Runner(Protocol):
         """Tell whether this machine has what the runner needs, without changing anything."""
         ...
 
-    async def prepare(self, operation_id: str, repository: RepositorySpec, halt: Event) -> str:
-        """Create a clean worktree and return the commit it starts from.
+    def path_for(self, name: str) -> str | None:
+        """Return where a new worktree with this name belongs. The name can have folders.
 
-        Anything an interrupted attempt left there is thrown away.
+        Returns `None` when something is there already. It could be work of the operator.
         """
         ...
 
-    def worktree(self, operation_id: str, repository: RepositorySpec) -> Worktree: ...
+    async def prepare(
+        self,
+        place: WorktreePlace,
+        repository: RepositorySpec,
+        branch: str | None,
+        saved: str | None,
+        halt: Event,
+    ) -> Prepared:
+        """Get a worktree ready at the newest commit of a branch in the repository.
+
+        Without a `branch`, that is the default one. `saved` is the newest commit of the worktree
+        that is known to be in the repository. If there is more, in commits or in files, this
+        raises `RUNNER_EXECUTION_FAILED` and changes nothing. Without `saved`, no operation has
+        worked there yet, so whatever an interrupted attempt left is thrown away.
+        """
+        ...
+
+    def worktree(
+        self, operation_id: str, place: WorktreePlace, repository: RepositorySpec
+    ) -> Worktree: ...
+
+    async def unsaved(
+        self, place: WorktreePlace, repository: RepositorySpec, saved: str
+    ) -> Changes:
+        """Return what is in a worktree beyond the commit `saved`. In one that is gone, nothing."""
+        ...
+
+    async def remove(self, place: WorktreePlace, repository: RepositorySpec) -> None:
+        """Delete a worktree with everything in it. It does not matter if it is gone already."""
+        ...
 
     def probe(self, command: tuple[str, ...], env: tuple[str, ...] = ()) -> tuple[int, str]:
         """Run a harmless command the way an agent would be run, outside any worktree.
@@ -166,5 +224,9 @@ class Runner(Protocol):
         ...
 
     async def report(
-        self, operation_id: str, repository: RepositorySpec, base_commit: str
+        self,
+        operation_id: str,
+        place: WorktreePlace,
+        repository: RepositorySpec,
+        base_commit: str,
     ) -> RunReport: ...

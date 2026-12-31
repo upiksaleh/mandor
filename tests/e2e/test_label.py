@@ -34,7 +34,9 @@ projects:
         role: developer
 """
 
+# Somebody without a say wrote the issue, and here that does not matter.
 TRIGGER = """
+approval: none
 trigger:
   event: github.issues.labeled
   label: ready-dev
@@ -135,10 +137,12 @@ def test_label_becomes_work_in_a_worktree(folder: Path, port: int, server: None)
     head, result = _wait_for_result(folder)
     assert head.endswith("  Owner/app#12  Ready-Dev  example")
     operation = result.removeprefix("  implement: ")
-    work = (folder / "var" / "worktrees" / operation / "result").read_text()
-    assert "Export fails for empty lists: Steps:\n1. Open an empty list\n2. Export it" in work
     status = _mandor(folder, "operation", "status", operation)
     assert "  state: succeeded\n" in status
+    worktree = Path(status.split("  worktree: ")[1].splitlines()[0])
+    assert worktree == folder / "var" / "worktrees" / "app" / "12-export-fails-for-empty-lists"
+    work = (worktree / "result").read_text()
+    assert "Export fails for empty lists: Steps:\n1. Open an empty list\n2. Export it" in work
     assert "  work item: Owner/app#12 Export fails for empty lists\n" in status
     audit = _mandor(folder, "audit", "show", operation)
     assert "start_operation succeeded, requested by github:maintainer" in audit

@@ -29,7 +29,7 @@ You need [uv](https://docs.astral.sh/uv/), git, and a clone of each repository y
    ```console
    $ mandor db migrate
    revision before: none
-   revision after: 0013
+   revision after: 0016
    ```
 
    Run it again after every update of mandor. When there is nothing to do, it changes nothing.
@@ -53,4 +53,4 @@ Next, [run an agent](first-run.md). After that, [turn an issue into a pull reque
 - A project or repository you remove from the file becomes inactive. Its history stays, but its agents lose their roles.
 - Never put a token or another secret in the file. Where mandor needs one, the file [names its place](manage-labels.md#give-mandor-a-bot).
 
-Worktrees and logs are kept in the folder of the database. The database and the logs are readable only by the user who created them. Run every mandor command as that user. The worktrees belong to the agents instead when they [run as a user of their own](run-on-a-server.md).
+Logs are kept in the folder of the database, and so are worktrees, unless you [choose another folder](issue-to-pull-request.md#one-worktree-for-everything). The database and the logs are readable only by the user who created them. Run every mandor command as that user. The worktrees belong to the agents instead when they [run as a user of their own](run-on-a-server.md).

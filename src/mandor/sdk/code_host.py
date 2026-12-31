@@ -57,6 +57,8 @@ class CreateRequest:
 class Created:
     number: int
     url: str
+    ref: str
+    """What people call it, such as `owner/app#12`. Events use the same."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,6 +67,10 @@ class ReviewComment:
     line: int | None
     """Missing when the comment is about the whole file."""
     body: str
+
+    def __str__(self) -> str:
+        place = self.path if self.line is None else f"{self.path}:{self.line}"
+        return f"{place}: {self.body}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -7,7 +7,11 @@ from mandor.storage.actions import SqlActionRepository
 from mandor.storage.agents import SqlAgentRepository
 from mandor.storage.approvals import SqlApprovalRepository
 from mandor.storage.audit import SqlAuditLog
-from mandor.storage.events import SqlEventRepository, SqlWorkItemRepository
+from mandor.storage.events import (
+    SqlEventRepository,
+    SqlReadingRepository,
+    SqlWorkItemRepository,
+)
 from mandor.storage.operations import (
     SqlIdempotencyKeys,
     SqlOperationRepository,
@@ -16,6 +20,8 @@ from mandor.storage.operations import (
 )
 from mandor.storage.projects import SqlProjectRepository
 from mandor.storage.resources import SqlResourceRepository
+from mandor.storage.turns import SqlTurnRepository
+from mandor.storage.worktrees import SqlWorktreeRepository
 
 
 class SqlUnitOfWork:
@@ -29,10 +35,13 @@ class SqlUnitOfWork:
         self.idempotency = SqlIdempotencyKeys(self._session)
         self.operations = SqlOperationRepository(self._session)
         self.projects = SqlProjectRepository(self._session)
+        self.readings = SqlReadingRepository(self._session)
         self.resources = SqlResourceRepository(self._session)
         self.runs = SqlRunRepository(self._session)
         self.snapshots = SqlSnapshotRepository(self._session)
+        self.turns = SqlTurnRepository(self._session)
         self.work_items = SqlWorkItemRepository(self._session)
+        self.worktrees = SqlWorktreeRepository(self._session)
 
     async def __aenter__(self) -> Self:
         return self

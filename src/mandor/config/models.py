@@ -13,6 +13,7 @@ from sqlalchemy import make_url
 from sqlalchemy.exc import ArgumentError
 
 from mandor.core.resources.model import Ownership
+from mandor.core.worktrees.naming import name_problems
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -87,8 +88,23 @@ class PluginsEntry(Section):
     settings: dict[Text, dict[str, Any]] = {}
 
 
+class WorktreesEntry(Section):
+    folder: Text | None = None
+    name: Text = "{{ repository.name }}/{{ work_item.number }}-{{ work_item.slug }}"
+    keep: Annotated[str, Field(pattern=r"^(until_closed|[1-9][0-9]{0,3}d)$")] = "until_closed"
+
+    @field_validator("name")
+    @classmethod
+    def _is_usable(cls, value: str) -> str:
+        problems = name_problems(value)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return value
+
+
 class RunnerEntry(Section):
     run_as: Text | None = None
+    worktrees: WorktreesEntry = WorktreesEntry()
 
 
 class ResourceEntry(Section):

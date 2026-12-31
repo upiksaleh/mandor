@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
@@ -17,7 +17,10 @@ from mandor.core.operations.model import (
     transition,
 )
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
+from mandor.core.worktrees.assignment import worktree_for
+from mandor.core.worktrees.model import StoredWorktree, WorktreeRules
 from mandor.sdk.repository import RepositorySpec
+from mandor.sdk.runner import Prepared, ProcessIdentity, Runner
 from mandor.sdk.workflow_engine import Gate
 
 LEASE = timedelta(seconds=60)
@@ -42,6 +45,9 @@ class Claim:
     run: OperationRun
     snapshot: PromptSnapshot
     repository: RepositorySpec
+    worktree: StoredWorktree
+    branch: str | None
+    """Where the earlier work on the same task is, if it is somewhere."""
     approved_step: str | None
     """The gate approved last in the run that is continued."""
 
@@ -56,13 +62,15 @@ class OperationLeases:
         ids: IdGenerator,
         *,
         requester: str,
-        runner: str,
+        runner: Runner,
+        rules: WorktreeRules,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._ids = ids
         self._requester = requester
         self._runner = runner
+        self._rules = rules
 
     async def claim(self) -> Claim | None:
         """Take the oldest queued operation, if there is one. Approvals that expired end first."""
@@ -76,12 +84,20 @@ class OperationLeases:
             operation_id = operation.operation_id
             snapshot = await uow.snapshots.find(operation_id)
             project = await uow.projects.find(operation.project)
+            item_id = operation.work_item_id
+            work_item = await uow.work_items.find(item_id) if item_id else None
             if snapshot is None or project is None:
                 raise LookupError(f"{operation_id} was queued without a snapshot or project")
             now = self._clock.now()
             lease = Lease(operation_id, self._ids.new(IdPrefix.LEASE))
+            run = await uow.runs.find(operation_id) or OperationRun(operation_id=operation_id)
+            worktree = await worktree_for(
+                *(uow, operation, run, project, work_item),
+                *(self._runner, self._rules, self._ids, now),
+            )
             run = replace(
-                await uow.runs.find(operation_id) or OperationRun(operation_id=operation_id),
+                run,
+                worktree_id=worktree.worktree_id,
                 lease_token=lease.token,
                 lease_expires_at=now + LEASE,
                 pid=None,
@@ -106,6 +122,8 @@ class OperationLeases:
             run=run,
             snapshot=snapshot,
             repository=project.repository(operation.repository),
+            worktree=worktree,
+            branch=work_item.branch if work_item else None,
             approved_step=gate.step if gate and approved else None,
         )
 
@@ -114,13 +132,39 @@ class OperationLeases:
         # nobody else takes over while this process lives.
         await self.record(lease, lease_expires_at=self._clock.now() + LEASE)
 
-    async def record(self, lease: Lease, **changes: Any) -> None:
-        """Change fields of the stored run, or raise `LeaseLost`."""
+    async def prepared(self, lease: Lease, worktree: StoredWorktree, found: Prepared) -> bool:
+        """Store what an operation starts from. Returns whether the setup still counts."""
+        # Later commits of mandor itself do not call for it, as only the work changed then.
+        is_set_up = worktree.is_set_up and worktree.saved_commit == found.commit
+        await self.record(
+            lease,
+            worktree={
+                "git_name": found.place.git_name,
+                "saved_commit": found.commit,
+                "is_set_up": is_set_up,
+            },
+            base_commit=found.commit,
+            setup_done=is_set_up,
+        )
+        return is_set_up
+
+    async def set_up(self, lease: Lease) -> None:
+        """Store that the setup command worked, for this operation and for later ones."""
+        await self.record(lease, worktree={"is_set_up": True}, setup_done=True)
+
+    async def record(
+        self, lease: Lease, *, worktree: Mapping[str, Any] | None = None, **changes: Any
+    ) -> None:
+        """Change fields of the stored run, and of its worktree, or raise `LeaseLost`."""
         async with self._unit_of_work() as uow:
             operation, run = await _load(uow, lease.operation_id)
             if not _owns(lease, operation, run):
                 raise LeaseLost
             await uow.runs.save(replace(run, **changes))
+            stored = await uow.worktrees.of_operation(lease.operation_id) if worktree else None
+            if stored and worktree:
+                # Read again, because somebody may have closed the work item meanwhile.
+                await uow.worktrees.save(replace(stored, **worktree))
             await uow.commit()
 
     async def finish(self, lease: Lease, outcome: OperationFailure | Gate | None) -> Operation:
@@ -144,7 +188,7 @@ class OperationLeases:
                 operation = change.operation
                 if gate:
                     approval_id = self._ids.new(IdPrefix.APPROVAL)
-                    uow.approvals.add(request_approval(approval_id, operation, now, gate))
+                    uow.approvals.add(request_approval(approval_id, operation, now, gate=gate))
             else:
                 summary = f"a run ended as {ended}, but the operation was already {operation.state}"
             if run.lease_token == lease.token:
@@ -167,7 +211,7 @@ class OperationLeases:
                     correlation_id=operation.correlation_id,
                     operation_id=operation.operation_id,
                     agent=operation.agent,
-                    runner=self._runner,
+                    runner=self._runner.name,
                     project=operation.project,
                     repository=operation.repository,
                     input_summary=summary,
@@ -177,6 +221,12 @@ class OperationLeases:
             )
             await uow.commit()
         return operation
+
+    async def agents_left(self, operation_id: str) -> Sequence[ProcessIdentity]:
+        """Return agents that a step of the operation started, and nobody saw end."""
+        async with self._unit_of_work() as uow:
+            turns = await uow.turns.of_operation(operation_id)
+        return [turn.process for turn in turns if turn.process and not turn.finished_at]
 
     async def held(self) -> Sequence[OperationRun]:
         """Return the runs whose worker never finished them, cancelled operations included."""

@@ -11,6 +11,7 @@ from mandor.cli.start import (
     RepositoryOption,
     start_operation,
 )
+from mandor.core.workflows.model import Trigger
 from mandor.sdk.workflow_engine import WorkflowStep
 
 workflow_app = typer.Typer(help="Inspect and start workflows.", no_args_is_help=True)
@@ -36,7 +37,7 @@ def list_workflows(ctx: typer.Context) -> None:
     workflows = asyncio.run(container_of(ctx).load_definitions()).workflows.values()
     lines = [
         f"{rule.name}: prompt {rule.prompt}, role {rule.role}"
-        + (f", on label {rule.trigger.label}" if rule.trigger else "")
+        + (f", on {_name(rule.trigger)}" if rule.trigger else "")
         for rule in workflows
     ]
     typer.echo("\n".join(lines) or "no workflows")
@@ -57,7 +58,9 @@ def inspect(ctx: typer.Context, workflow: str) -> None:
         f"  approval: {rule.approval}",
     ]
     if rule.trigger:
-        lines.append(f"  trigger: {rule.trigger.event}, label {rule.trigger.label}")
+        label = f", label {rule.trigger.label}" if rule.trigger.label else ""
+        lines.append(f"  trigger: {rule.trigger.event}{label}")
+        lines.append(f"  max runs: {rule.max_runs} for the same issue or pull request")
     lines += [
         f"  input {field.name}: {field.type}, {'required' if field.required else 'optional'}"
         for field in definitions.prompts[rule.prompt].inputs
@@ -66,6 +69,10 @@ def inspect(ctx: typer.Context, workflow: str) -> None:
         lines.append(f"  workflow: {rule.engine_workflow.name}")
         lines += [_render_step(step) for step in rule.engine_workflow.steps]
     typer.echo("\n".join(lines))
+
+
+def _name(trigger: Trigger) -> str:
+    return f"label {trigger.label}" if trigger.label else trigger.event
 
 
 def _render_step(step: WorkflowStep) -> str:

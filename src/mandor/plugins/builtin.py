@@ -1,11 +1,16 @@
-"""The engine for a workflow of one prompt for one agent."""
+"""What needs no other program: a workflow of one prompt, and an agent that is any command."""
 
 from asyncio import Event
 from collections.abc import Awaitable, Callable
 
 from mandor.sdk import (
     API_VERSION,
+    AgentAnswer,
+    AgentSettings,
+    AgentTurn,
     EngineJob,
+    ErrorCode,
+    MandorError,
     OnStart,
     Plugin,
     PluginContext,
@@ -53,4 +58,37 @@ class BuiltinWorkflowEngine:
         return ()
 
 
-plugin = Plugin(api_version=API_VERSION, workflow_engines={"builtin": BuiltinWorkflowEngine})
+class CommandClient:
+    """Runs any program that reads a prompt and prints the answer."""
+
+    remembers = False
+
+    def __init__(self, context: PluginContext) -> None:
+        pass
+
+    def check(self, settings: AgentSettings) -> None:
+        if not settings.command:
+            raise ValueError("command: Field required, because client command runs nothing else")
+        for name in ("model", "effort", "args"):
+            if getattr(settings, name):
+                raise ValueError(f"{name}: not used by client command; put it in the command")
+
+    def command(self, turn: AgentTurn) -> tuple[str, ...]:
+        return turn.settings.command
+
+    def session_in(self, line: str) -> None:
+        return None
+
+    def read(self, exit_code: int, output: str) -> AgentAnswer:
+        if exit_code != 0:
+            raise MandorError(
+                ErrorCode.RUNNER_EXECUTION_FAILED, f"the agent ended with exit code {exit_code}"
+            )
+        return AgentAnswer(text=output.strip())
+
+
+plugin = Plugin(
+    api_version=API_VERSION,
+    workflow_engines={"builtin": BuiltinWorkflowEngine},
+    agent_clients={"command": CommandClient},
+)

@@ -20,6 +20,7 @@ from mandor.cli.resource import resource_app
 from mandor.cli.server import server_app
 from mandor.cli.worker import worker_app
 from mandor.cli.workflow import workflow_app
+from mandor.cli.worktree import worktree_app
 from mandor.version import VERSION
 
 app = typer.Typer(
@@ -69,6 +70,7 @@ app.add_typer(worker_app, name="worker")
 
 
 app.add_typer(workflow_app, name="workflow")
+app.add_typer(worktree_app, name="worktree")
 
 
 def _print_version(requested: bool) -> None:

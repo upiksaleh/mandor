@@ -1,5 +1,12 @@
 """Everything a plugin may use. Any other module of mandor can change without notice."""
 
+from mandor.sdk.agent_client import (
+    AgentAnswer,
+    AgentClient,
+    AgentSettings,
+    AgentTurn,
+    TokenUsage,
+)
 from mandor.sdk.check import CheckResult, CheckStatus
 from mandor.sdk.code_host import (
     CodeHost,
@@ -13,7 +20,13 @@ from mandor.sdk.code_host import (
     ReviewComment,
 )
 from mandor.sdk.errors import ErrorCode, MandorError
-from mandor.sdk.event_source import EventSource, IncomingEvent, WorkItemContent
+from mandor.sdk.event_source import (
+    EventSource,
+    EventType,
+    IncomingEvent,
+    Polled,
+    WorkItemContent,
+)
 from mandor.sdk.plugin import API_VERSION, Plugin, PluginContext
 from mandor.sdk.publisher import Published, Publisher
 from mandor.sdk.repository import RepositorySpec
@@ -34,13 +47,16 @@ from mandor.sdk.runner import (
     Changes,
     GitAccess,
     Halted,
+    OnLine,
     OnStart,
+    Prepared,
     Probe,
     ProcessIdentity,
     Runner,
     RunReport,
     RunRequest,
     Worktree,
+    WorktreePlace,
 )
 from mandor.sdk.secret import Secret
 from mandor.sdk.workflow_engine import (
@@ -59,6 +75,10 @@ __all__ = [
     "API_VERSION",
     "CONFIG_VARIABLE",
     "OPERATION_VARIABLE",
+    "AgentAnswer",
+    "AgentClient",
+    "AgentSettings",
+    "AgentTurn",
     "AppliedResource",
     "ApplyResourceRequest",
     "Changes",
@@ -71,6 +91,7 @@ __all__ = [
     "EngineWorkflow",
     "ErrorCode",
     "EventSource",
+    "EventType",
     "FieldChange",
     "Gate",
     "GitAccess",
@@ -84,11 +105,14 @@ __all__ = [
     "NewPullRequest",
     "ObserveResourceRequest",
     "ObservedResource",
+    "OnLine",
     "OnStart",
     "PlanAction",
     "PlanResourceRequest",
     "Plugin",
     "PluginContext",
+    "Polled",
+    "Prepared",
     "Probe",
     "ProcessIdentity",
     "Published",
@@ -104,9 +128,11 @@ __all__ = [
     "Runner",
     "Secret",
     "StepOutput",
+    "TokenUsage",
     "WorkItemContent",
     "WorkflowEngine",
     "WorkflowStep",
     "Worktree",
+    "WorktreePlace",
     "parse_mapping",
 ]

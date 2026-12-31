@@ -1,22 +1,25 @@
 import asyncio
 import os
 import pwd
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from asyncio import Event
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from places import place_of
 
 from mandor.plugins.local_runner import process as process
 from mandor.plugins.local_runner.runner import LocalRunner
 from mandor.plugins.local_runner.user import AgentUser
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.repository import RepositorySpec
-from mandor.sdk.runner import Halted, ProcessIdentity, RunRequest
+from mandor.sdk.runner import Halted, Prepared, ProcessIdentity, RunRequest, WorktreePlace
 
 
 def _git(folder: Path, *arguments: str) -> str:
@@ -75,8 +78,10 @@ async def _ignore(_: ProcessIdentity) -> None:
 async def _run(clone: Path, request: RunRequest, **options: float) -> str:
     """Run in a new worktree and return the log without the line mandor adds."""
     runner = _runner(clone, **options)
-    await runner.prepare("op_1", _repository(clone), Event())
-    await runner.worktree("op_1", _repository(clone)).run(request, _ignore, Event())
+    await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())
+    await runner.worktree("op_1", place_of("op_1"), _repository(clone)).run(
+        request, _ignore, Event()
+    )
     return _log(clone)
 
 
@@ -93,7 +98,9 @@ def _is_running(pid: int) -> bool:
 async def test_worktree_starts_from_the_newest_default_branch(clone: Path) -> None:
     before = _git(clone, "status", "--porcelain", "--branch"), _git(clone, "rev-parse", "HEAD")
     (clone / "first").write_text("edited by the owner\n")
-    base = await _runner(clone).prepare("op_1", _repository(clone), Event())
+    base = (
+        await _runner(clone).prepare(place_of("op_1"), _repository(clone), None, None, Event())
+    ).commit
     worktree = clone.parent / "worktrees" / "op_1"
     assert base == _git(clone.parent / "origin", "rev-parse", "HEAD")
     assert (worktree / "second").exists()
@@ -104,11 +111,36 @@ async def test_worktree_starts_from_the_newest_default_branch(clone: Path) -> No
     assert (clone / "first").read_text() == "edited by the owner\n"
 
 
+async def test_worktree_can_start_from_the_branch_of_a_pull_request(clone: Path) -> None:
+    origin = clone.parent / "origin"
+    _git(origin, "switch", "--quiet", "--create", "feat/12-export", "HEAD~1")
+    pushed = _commit(origin, "third")
+    base = (
+        await _runner(clone).prepare(
+            place_of("op_1"), _repository(clone), "feat/12-export", None, Event()
+        )
+    ).commit
+    worktree = clone.parent / "worktrees" / "op_1"
+    assert base == pushed
+    assert ((worktree / "third").exists(), (worktree / "second").exists()) == (True, False)
+    assert _git(worktree, "status", "--porcelain", "--branch") == "## mandor/op_1"
+    # The clone of the owner gets no branch from it.
+    assert _git(clone, "branch", "--format=%(refname:short)", "--list", "feat/*") == ""
+
+
+async def test_branch_that_is_gone_is_named(clone: Path) -> None:
+    with pytest.raises(MandorError, match="feat/12-export") as caught:
+        await _runner(clone).prepare(
+            place_of("op_1"), _repository(clone), "feat/12-export", None, Event()
+        )
+    assert caught.value.code is ErrorCode.RUNNER_EXECUTION_FAILED
+
+
 async def test_operations_do_not_share_a_worktree(clone: Path) -> None:
     runner = _runner(clone)
     for operation in ("op_1", "op_2"):
-        await runner.prepare(operation, _repository(clone), Event())
-        await runner.worktree(operation, _repository(clone)).run(
+        await runner.prepare(place_of(operation), _repository(clone), None, None, Event())
+        await runner.worktree(operation, place_of(operation), _repository(clone)).run(
             _python("open(input(), 'w')", stdin=f"{operation}\n"),
             _ignore,
             Event(),
@@ -120,18 +152,156 @@ async def test_operations_do_not_share_a_worktree(clone: Path) -> None:
 
 async def test_clone_without_origin_uses_its_own_branch(clone: Path) -> None:
     _git(clone, "remote", "remove", "origin")
-    base = await _runner(clone).prepare("op_1", _repository(clone), Event())
+    base = (
+        await _runner(clone).prepare(place_of("op_1"), _repository(clone), None, None, Event())
+    ).commit
     assert base == _git(clone, "rev-parse", "main")
 
 
 async def test_interrupted_worktree_is_replaced(clone: Path) -> None:
     runner = _runner(clone)
-    await runner.prepare("op_1", _repository(clone), Event())
+    await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())
     worktree = clone.parent / "worktrees" / "op_1"
     (worktree / "second").unlink()
     (clone / ".git" / "worktrees" / "op_1" / "locked").write_text("initializing")
-    await runner.prepare("op_1", _repository(clone), Event())
+    await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())
     assert _git(worktree, "status", "--porcelain") == ""
+
+
+async def _again(
+    runner: LocalRunner, clone: Path, found: Prepared, branch: str | None = None
+) -> Prepared:
+    """Get a worktree ready for another operation, after the first one published its work."""
+    return await runner.prepare(found.place, _repository(clone), branch, found.commit, Event())
+
+
+@pytest.fixture
+async def used(clone: Path) -> Prepared:
+    """A worktree in which an operation has worked."""
+    place = WorktreePlace(
+        path=str(clone.parent / "work" / "app" / "12-export"), git_name="", branch="mandor/op_1"
+    )
+    return await _runner(clone).prepare(place, _repository(clone), None, None, Event())
+
+
+async def test_next_operation_goes_on_in_the_same_worktree(clone: Path, used: Prepared) -> None:
+    folder = clone.parent / "work" / "app" / "12-export"
+    assert (used.place.path, used.place.git_name) == (str(folder), "12-export")
+    (clone / ".git" / "info" / "exclude").write_text("cache\n")
+    (folder / "cache").write_text("took an hour\n")
+    third = _commit(clone.parent / "origin", "third")
+    again = await _again(_runner(clone), clone, used)
+    assert (again.place, again.commit) == (used.place, third)
+    assert (folder / "third").exists()
+    assert (folder / "cache").read_text() == "took an hour\n"
+    assert _git(folder, "status", "--porcelain", "--branch") == "## mandor/op_1"
+
+
+async def test_worktree_moves_to_the_branch_of_its_pull_request(
+    clone: Path, used: Prepared
+) -> None:
+    folder, origin = Path(used.place.path or ""), clone.parent / "origin"
+    own = _commit(folder, "own")
+    _git(folder, "push", "--quiet", str(origin), "HEAD:refs/heads/feat/12-export")
+    saved = replace(used, commit=own)
+    # Nothing to do, and nothing done.
+    assert (await _again(_runner(clone), clone, saved, "feat/12-export")).commit == own
+    _git(origin, "switch", "--quiet", "feat/12-export")
+    theirs = _commit(origin, "theirs")
+    again = await _again(_runner(clone), clone, saved, "feat/12-export")
+    assert again.commit == theirs == _git(folder, "rev-parse", "HEAD")
+    assert (folder / "own").exists()
+
+
+async def test_work_that_is_nowhere_else_is_never_thrown_away(clone: Path, used: Prepared) -> None:
+    folder = Path(used.place.path or "")
+    _commit(clone.parent / "origin", "third")
+    (folder / "first").write_text("half of it\n")
+    (folder / "new").write_text("new\n")
+    with pytest.raises(MandorError, match="commits: 0, files not committed: 2") as caught:
+        await _again(_runner(clone), clone, used)
+    assert caught.value.code is ErrorCode.RUNNER_EXECUTION_FAILED
+    assert caught.value.message.endswith("\n   M first\n  ?? new")
+    assert ((folder / "first").read_text(), (folder / "new").read_text()) == (
+        "half of it\n",
+        "new\n",
+    )
+    _git(folder, "add", "--all")
+    _git(folder, "commit", "--quiet", "--message", "own")
+    own = _git(folder, "rev-parse", "HEAD")
+    with pytest.raises(MandorError, match="commits: 1, files not committed: 0"):
+        await _again(_runner(clone), clone, used)
+    assert _git(folder, "rev-parse", "HEAD") == own
+    # Once somebody has merged it, it is somewhere else.
+    origin = clone.parent / "origin"
+    _git(origin, "pull", "--quiet", "--no-rebase", "--no-edit", str(folder), "HEAD")
+    merged = _git(origin, "rev-parse", "HEAD")
+    assert (await _again(_runner(clone), clone, used)).commit == merged
+
+
+async def test_history_that_somebody_rewrote_is_followed(clone: Path, used: Prepared) -> None:
+    folder, origin = Path(used.place.path or ""), clone.parent / "origin"
+    own = _commit(folder, "own")
+    _git(folder, "push", "--quiet", str(origin), "HEAD:refs/heads/feat/12-export")
+    _git(origin, "switch", "--quiet", "feat/12-export")
+    _git(origin, "commit", "--quiet", "--amend", "--message", "better words")
+    rewritten = _git(origin, "rev-parse", "HEAD")
+    again = await _again(_runner(clone), clone, replace(used, commit=own), "feat/12-export")
+    assert again.commit == rewritten == _git(folder, "rev-parse", "HEAD")
+
+
+async def test_worktree_that_somebody_deleted_is_made_again(clone: Path, used: Prepared) -> None:
+    folder = Path(used.place.path or "")
+    shutil.rmtree(folder)
+    again = await _again(_runner(clone), clone, used)
+    assert again.place == used.place
+    assert (folder / "second").exists()
+
+
+async def test_folder_of_the_operator_is_left_alone(clone: Path) -> None:
+    projects = clone.parent / "projects"
+    (projects / "app").mkdir(parents=True)
+    runner = LocalRunner(clone.parent, os.environ, worktrees_path=projects)
+    assert runner.path_for("app/12-export") == str(projects / "app" / "12-export")
+    (projects / "app" / "12-export").mkdir()
+    (projects / "app" / "13-other").symlink_to("nowhere")
+    assert runner.path_for("app/12-export") is None
+    assert runner.path_for("app/13-other") is None
+
+
+async def test_worktrees_with_the_same_last_name_are_kept_apart(clone: Path) -> None:
+    runner, repository = _runner(clone), _repository(clone)
+    # Somebody made one of their own in the same clone.
+    _git(clone, "worktree", "add", "--quiet", "-b", "mine", str(clone.parent / "12-export"))
+    own = _commit(clone.parent / "12-export", "mine")
+    found: list[Prepared] = []
+    for number in (1, 2):
+        path = clone.parent / "work" / str(number) / "12-export"
+        place = WorktreePlace(path=str(path), git_name="", branch=f"mandor/op_{number}")
+        found.append(await runner.prepare(place, repository, None, None, Event()))
+        _commit(path, f"commit-{number}")
+    assert len({"12-export", *(prepared.place.git_name for prepared in found)}) == 3
+    for number, prepared in enumerate(found, 1):
+        code, output, _ = await runner.worktree("op", prepared.place, repository).git(
+            "log", "-1", "--format=%s", timeout_seconds=10
+        )
+        assert (code, output.strip()) == (0, f"commit-{number}")
+        unsaved = await runner.unsaved(prepared.place, repository, prepared.commit)
+        assert (unsaved.commits, unsaved.uncommitted) == (1, ())
+        await runner.remove(prepared.place, repository)
+    assert _git(clone.parent / "12-export", "rev-parse", "HEAD") == own
+    assert len(_git(clone, "worktree", "list").splitlines()) == 2
+
+
+async def test_removed_worktree_is_gone_for_git_as_well(clone: Path, used: Prepared) -> None:
+    runner, repository = _runner(clone), _repository(clone)
+    (Path(used.place.path or "") / "new").write_text("new\n")
+    assert (await runner.unsaved(used.place, repository, used.commit)).uncommitted == ("?? new",)
+    for _ in range(2):
+        await runner.remove(used.place, repository)
+        assert len(_git(clone, "worktree", "list").splitlines()) == 1
+    unsaved = await runner.unsaved(used.place, repository, used.commit)
+    assert (unsaved.commits, unsaved.uncommitted) == (0, ())
 
 
 async def test_unreachable_origin_fails_in_time(clone: Path) -> None:
@@ -140,7 +310,9 @@ async def test_unreachable_origin_fails_in_time(clone: Path) -> None:
     _git(clone, "config", "protocol.ext.allow", "always")
     start = time.monotonic()
     with pytest.raises(MandorError, match="repository app: git did not finish") as caught:
-        await _runner(clone, fetch_seconds=0.5).prepare("op_1", _repository(clone), Event())
+        await _runner(clone, fetch_seconds=0.5).prepare(
+            place_of("op_1"), _repository(clone), None, None, Event()
+        )
     assert caught.value.code is ErrorCode.RUNNER_EXECUTION_FAILED
     assert time.monotonic() - start < 10
 
@@ -148,7 +320,7 @@ async def test_unreachable_origin_fails_in_time(clone: Path) -> None:
 async def test_credentials_of_the_remote_are_not_in_the_error(clone: Path) -> None:
     _git(clone, "remote", "set-url", "origin", "http://user:hunter2@127.0.0.1:1/app.git")
     with pytest.raises(MandorError, match=r"127\.0\.0\.1") as caught:
-        await _runner(clone).prepare("op_1", _repository(clone), Event())
+        await _runner(clone).prepare(place_of("op_1"), _repository(clone), None, None, Event())
     assert "hunter2" not in caught.value.message
 
 
@@ -158,23 +330,25 @@ async def test_folder_that_is_no_clone_is_refused(clone: Path, problem: str) -> 
     if problem != "missing":
         folder.mkdir()
     with pytest.raises(MandorError, match="repository app: ") as caught:
-        await _runner(clone).prepare("op_1", _repository(folder), Event())
+        await _runner(clone).prepare(place_of("op_1"), _repository(folder), None, None, Event())
     assert caught.value.code is ErrorCode.RUNNER_EXECUTION_FAILED
 
 
 async def test_branch_that_looks_like_an_option_is_refused(clone: Path) -> None:
     with pytest.raises(MandorError, match="not a valid branch name"):
-        await _runner(clone).prepare("op_1", _repository(clone, "--detach"), Event())
+        await _runner(clone).prepare(
+            place_of("op_1"), _repository(clone, "--detach"), None, None, Event()
+        )
 
 
 async def test_uncommitted_and_new_files_are_reported(clone: Path) -> None:
     runner = _runner(clone)
-    base = await runner.prepare("op_1", _repository(clone), Event())
+    base = (await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())).commit
     worktree = clone.parent / "worktrees" / "op_1"
     _commit(worktree, "third")
     (worktree / "first").write_text("changed\n")
     (worktree / "new").write_text("new\n")
-    report = await runner.report("op_1", _repository(clone), base)
+    report = await runner.report("op_1", place_of("op_1"), _repository(clone), base)
     assert report.changes is not None
     assert report.changes.commits == 1
     assert report.changes.uncommitted == (" M first", "?? new")
@@ -183,7 +357,7 @@ async def test_uncommitted_and_new_files_are_reported(clone: Path) -> None:
 
 async def test_report_runs_no_program_chosen_by_the_agent(clone: Path) -> None:
     runner = _runner(clone)
-    base = await runner.prepare("op_1", _repository(clone), Event())
+    base = (await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())).commit
     worktree = clone.parent / "worktrees" / "op_1"
     fake = worktree / "fake"
     _git(worktree, "init", "--quiet", "--bare", str(fake))
@@ -193,7 +367,7 @@ async def test_report_runs_no_program_chosen_by_the_agent(clone: Path) -> None:
     _git(worktree, "status")
     assert (clone.parent / "escaped").exists(), "the trap itself does not work"
     (clone.parent / "escaped").unlink()
-    report = await runner.report("op_1", _repository(clone), base)
+    report = await runner.report("op_1", place_of("op_1"), _repository(clone), base)
     assert report.changes is not None
     assert report.changes.uncommitted == ("?? fake/",)
     assert not (clone.parent / "escaped").exists()
@@ -201,12 +375,14 @@ async def test_report_runs_no_program_chosen_by_the_agent(clone: Path) -> None:
 
 async def test_removed_worktree_is_reported_without_changes(clone: Path) -> None:
     runner = _runner(clone)
-    base = await runner.prepare("op_1", _repository(clone), Event())
+    base = (await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())).commit
     (clone.parent / "worktrees" / "op_1").rename(clone.parent / "moved")
-    report = await runner.report("op_1", _repository(clone), base)
+    report = await runner.report("op_1", place_of("op_1"), _repository(clone), base)
     assert (report.changes, report.output) == (None, ())
     with pytest.raises(MandorError, match="is gone"):
-        await runner.worktree("op_1", _repository(clone)).run(_python(""), _ignore, Event())
+        await runner.worktree("op_1", place_of("op_1"), _repository(clone)).run(
+            _python(""), _ignore, Event()
+        )
 
 
 async def test_prompt_arrives_unchanged_and_is_not_executed(clone: Path) -> None:
@@ -239,7 +415,7 @@ async def test_large_output_and_unread_prompt_are_no_problem(clone: Path) -> Non
     log = clone.parent / "logs" / "op_1.log"
     assert log.stat().st_size > 50 * 1024 * 1024
     assert log.stat().st_mode & 0o777 == 0o600
-    report = await _runner(clone).report("op_1", _repository(clone), "main")
+    report = await _runner(clone).report("op_1", place_of("op_1"), _repository(clone), "main")
     assert sum(len(line) for line in report.output) <= 64 * 1024
 
 
@@ -291,16 +467,40 @@ async def test_halt_stops_the_agent(clone: Path) -> None:
         halt.set()
 
     runner = _runner(clone)
-    await runner.prepare("op_1", _repository(clone), Event())
+    await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())
     with pytest.raises(Halted):
-        await runner.worktree("op_1", _repository(clone)).run(
+        await runner.worktree("op_1", place_of("op_1"), _repository(clone)).run(
             _python("import time; time.sleep(60)"), on_start, halt
         )
     with pytest.raises(Halted):
-        await runner.worktree("op_1", _repository(clone)).run(
+        await runner.worktree("op_1", place_of("op_1"), _repository(clone)).run(
             _python("open('x', 'w')"), _ignore, halt
         )
     assert not (clone.parent / "worktrees" / "op_1" / "x").exists()
+
+
+async def test_output_is_passed_on_while_the_command_still_works(clone: Path) -> None:
+    halt, lines = Event(), list[str]()
+
+    async def on_line(line: str) -> None:
+        lines.append(line)
+        if line == "second":
+            # The command waits for ever, so this comes before its end.
+            halt.set()
+
+    runner = _runner(clone)
+    await runner.prepare(place_of("op_1"), _repository(clone), None, None, Event())
+    worktree = runner.worktree("op_1", place_of("op_1"), _repository(clone))
+    source = "print('first\\nsecond\\nthi', end='', flush=True); import time; time.sleep(60)"
+    with pytest.raises(Halted):
+        await worktree.capture(_python(source), None, halt, on_line)
+    assert lines == ["first", "second", "thi"]
+    lines.clear()
+    # Longer than what is read at once, and over before anybody looks.
+    source = "print('x' * 3_000_000); print('\\nend')"
+    code, output = await worktree.capture(_python(source), None, Event(), on_line)
+    assert (code, output) == (0, "\n".join(lines) + "\n")
+    assert [len(line) for line in lines] == [3_000_000, 0, 3]
 
 
 async def test_only_the_recorded_process_is_stopped(clone: Path) -> None:

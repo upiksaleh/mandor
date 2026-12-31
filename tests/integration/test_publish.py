@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from places import RULES, begin, place_of
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
@@ -18,7 +19,7 @@ from mandor.core.ids import RandomIdGenerator
 from mandor.core.operations.model import OperationFailure
 from mandor.plugins.local_runner.runner import LocalRunner
 from mandor.plugins.push_branch import PushBranchPublisher
-from mandor.sdk import PluginContext, RepositorySpec
+from mandor.sdk import PluginContext, RepositorySpec, WorktreePlace
 from mandor.sdk.errors import ErrorCode
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -45,8 +46,8 @@ FAILURE = OperationFailure(ErrorCode.RUNNER_EXECUTION_FAILED, "it broke", retrya
 class ContractRunner(LocalRunner):
     """Hands out worktrees that offer the public contract, and nothing else of this runner."""
 
-    def worktree(self, operation_id: str, repository: RepositorySpec) -> Any:
-        real = super().worktree(operation_id, repository)
+    def worktree(self, operation_id: str, place: WorktreePlace, repository: RepositorySpec) -> Any:
+        real = super().worktree(operation_id, place, repository)
         members = ("path", "side_path", "branch", "run", "capture", "git", "changes", "push")
         return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
@@ -97,12 +98,11 @@ def _work(
         engine = open_engine(config.database_path)
         unit_of_work = partial(SqlUnitOfWork, engine)
         clock, ids = SystemClock(), RandomIdGenerator()
-        leases = OperationLeases(unit_of_work, clock, ids, requester="tester", runner="local")
         runner = LocalRunner(config.data_path, {"PATH": "/usr/bin:/bin"})
-        claim = await leases.claim()
-        assert claim is not None
-        base = await runner.prepare(operation, claim.repository, asyncio.Event())
-        await leases.record(claim.lease, base_commit=base)
+        leases = OperationLeases(
+            unit_of_work, clock, ids, requester="tester", runner=runner, rules=RULES
+        )
+        claim = await begin(leases, runner)
         change(_worktree(config_file, operation))
         if ends:
             await leases.finish(claim.lease, failure)
@@ -196,8 +196,8 @@ async def test_publisher_needs_nothing_but_the_contract(ready: Path) -> None:
     config = load_config(ready)
     repository = config.projects[0].repositories[0]
     runner = ContractRunner(config.data_path, os.environ)
-    base = await runner.prepare("op_1", repository, asyncio.Event())
-    worktree = runner.worktree("op_1", repository)
+    base = (await runner.prepare(place_of("op_1"), repository, None, None, asyncio.Event())).commit
+    worktree = runner.worktree("op_1", place_of("op_1"), repository)
     _write(worktree.path)
     context = PluginContext(data_path=config.data_path, config_path=ready, environment=os.environ)
     publisher = PushBranchPublisher(context)

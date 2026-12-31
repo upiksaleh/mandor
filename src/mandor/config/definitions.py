@@ -1,6 +1,8 @@
+import json
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -12,25 +14,34 @@ from mandor.core.digest import digest
 from mandor.core.projects.model import ProjectDeclaration
 from mandor.core.resources.declarations import invalid_resources
 from mandor.core.resources.model import ResourceDeclaration, prompt_key, title
+from mandor.core.turns.answers import schema_problems
 from mandor.core.workflows.model import (
     AgentProfile,
+    AnswerSchema,
     ApprovalMode,
     Definitions,
     Fields,
     InputField,
     InputType,
     PromptTemplate,
+    SessionRule,
     Trigger,
+    TurnProfile,
     WorkflowRule,
 )
 from mandor.core.workflows.prompts import CONTEXT_FIELDS, WORK_ITEM_FIELDS, template_problems
+from mandor.sdk.agent_client import AgentClient, AgentSettings
 from mandor.sdk.errors import ErrorCode, MandorError
+from mandor.sdk.event_source import EventType
 from mandor.sdk.resource_provider import ResourceCapabilities
 from mandor.sdk.workflow_engine import WorkflowEngine
 from mandor.sdk.yaml_mapping import parse_mapping
 
 _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _FRONT_MATTER = re.compile(r"---\n(.*?)^---\n(.*)", re.DOTALL | re.MULTILINE)
+_SCHEMAS = Path(__file__).parent / "schemas"
+_ANY_TEXT = "text"
+"""The `output` of a profile whose answers have no form."""
 
 InputName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
 
@@ -48,7 +59,7 @@ EnvironmentEntry = Annotated[
 
 class TriggerEntry(Section):
     event: Text
-    label: Text
+    label: Text | None = None
     input: dict[InputName, str] = Field(default_factory=dict)
 
 
@@ -58,7 +69,8 @@ class WorkflowEntry(Section):
     workflow: Text | None = None
     prompt: Text
     role: Text
-    approval: ApprovalMode
+    approval: ApprovalMode | None = None
+    max_runs: Annotated[int, Field(ge=1)] = 5
     trigger: TriggerEntry | None = None
 
 
@@ -80,6 +92,25 @@ class ProfileEntry(Section):
     instructions: str = ""
 
 
+class SessionEntry(Section):
+    reuse_within: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,3}[mhd]$")]
+    when_expired: Literal["new", "resume"] = "new"
+
+
+class TurnProfileEntry(Section):
+    version: Literal[2]
+    client: Text
+    model: Text | None = None
+    effort: Text | None = None
+    args: tuple[Text, ...] = ()
+    command: tuple[Text, ...] = ()
+    output: Text = _ANY_TEXT
+    session: SessionEntry | None = None
+    env: tuple[EnvironmentEntry, ...] = ()
+    timeout_minutes: Annotated[int, Field(ge=1)]
+    instructions: str = ""
+
+
 class ResourceFile(Section):
     version: Literal[1]
     desired: tuple[ResourceEntry, ...]
@@ -88,6 +119,7 @@ class ResourceFile(Section):
 @dataclass(frozen=True, slots=True)
 class _File:
     name: str
+    path: Path
     text: str
     digest: str
     invalid: Callable[[str], MandorError]
@@ -97,7 +129,8 @@ def load_definitions(
     folder: Path,
     default_engine: str,
     engines: Mapping[str, WorkflowEngine],
-    event_types: Collection[str],
+    clients: Mapping[str, AgentClient],
+    event_types: Mapping[str, EventType],
     resources: Mapping[str, Mapping[str, Fields]],
 ) -> Definitions:
     """Read and check every file, so a mistake shows before an agent runs.
@@ -112,11 +145,34 @@ def load_definitions(
         file.name: _workflow(file, default_engine, prompts, engines, event_types)
         for file in _files(folder / "workflow-rules", ".yaml", ErrorCode.WORKFLOW_INVALID)
     }
-    profiles = {
-        file.name: _profile(file)
-        for file in _files(folder / "agent-profiles", ".yaml", ErrorCode.CONFIG_INVALID)
+    own = {
+        schema.name: schema
+        for schema in map(_schema, _files(_SCHEMAS, ".json", ErrorCode.CONFIG_INVALID))
     }
-    return Definitions(workflows, prompts, profiles, resources)
+    schemas = dict(own)
+    for file in _files(folder / "schemas", ".json", ErrorCode.CONFIG_INVALID):
+        if file.name in own or file.name == _ANY_TEXT:
+            raise file.invalid("mandor uses this name itself; choose another one")
+        schemas[file.name] = _schema(file)
+    profiles: dict[str, AgentProfile] = {}
+    turn_profiles: dict[str, TurnProfile] = {}
+    for file in _files(folder / "agent-profiles", ".yaml", ErrorCode.CONFIG_INVALID):
+        content = parse_mapping(file.text, file.invalid)
+        if content.get("version") == 2:
+            turn_profiles[file.name] = _turn_profile(file, content, clients, schemas)
+        else:
+            entry = _validated(ProfileEntry, content, file)
+            profiles[file.name] = AgentProfile(
+                name=file.name, digest=file.digest, **entry.model_dump()
+            )
+    return Definitions(
+        workflows=workflows,
+        prompts=prompts,
+        profiles=profiles,
+        turn_profiles=turn_profiles,
+        schemas=schemas,
+        resources=resources,
+    )
 
 
 def load_resources(
@@ -221,7 +277,7 @@ def _read(path: Path, name: str, invalid: Callable[[str], MandorError]) -> _File
         raise invalid(f"cannot read the file: {error.strerror}") from error
     except UnicodeDecodeError:
         raise invalid("not valid UTF-8") from None
-    return _File(name, text, digest(content), invalid)
+    return _File(name, path, text, digest(content), invalid)
 
 
 def _prompt(file: _File, resources: Mapping[str, Mapping[str, Fields]]) -> PromptTemplate:
@@ -250,10 +306,11 @@ def _workflow(
     default_engine: str,
     prompts: Mapping[str, PromptTemplate],
     engines: Mapping[str, WorkflowEngine],
-    event_types: Collection[str],
+    event_types: Mapping[str, EventType],
 ) -> WorkflowRule:
     entry = _validated(WorkflowEntry, parse_mapping(file.text, file.invalid), file)
     engine = entry.engine or default_engine
+    by_default = ApprovalMode.UNTRUSTED if entry.trigger else ApprovalMode.NONE
     problems: list[str] = []
     engine_workflow = None
     if engine not in engines:
@@ -275,7 +332,8 @@ def _workflow(
         engine=engine,
         prompt=entry.prompt,
         role=entry.role,
-        approval=entry.approval,
+        approval=entry.approval or by_default,
+        max_runs=entry.max_runs,
         engine_workflow=engine_workflow,
         trigger=entry.trigger
         and Trigger(
@@ -285,14 +343,20 @@ def _workflow(
 
 
 def _trigger_problems(
-    trigger: TriggerEntry, prompt: PromptTemplate | None, event_types: Collection[str]
+    trigger: TriggerEntry, prompt: PromptTemplate | None, event_types: Mapping[str, EventType]
 ) -> Iterator[str]:
     """Find what would make every event of this trigger end without an operation."""
-    if trigger.event not in event_types:
+    event = event_types.get(trigger.event)
+    if event is None:
         known = ", ".join(sorted(event_types)) or "none"
         yield f"trigger.event: {trigger.event} is not supported; known events: {known}"
+    elif event.adds_label and trigger.label is None:
+        yield f"trigger.label: Field required, because {event.name} adds a label"
+    elif not event.adds_label and trigger.label is not None:
+        yield f"trigger.label: {event.name} adds no label, so remove this line"
+    fields = {**WORK_ITEM_FIELDS, **(event.details if event else {})}
     for name, template in trigger.input.items():
-        for problem in template_problems(template, WORK_ITEM_FIELDS):
+        for problem in template_problems(template, fields):
             yield f"trigger.input.{name}: {problem}"
     if prompt is None:
         return
@@ -303,9 +367,65 @@ def _trigger_problems(
             yield f"trigger.input: prompt {prompt.name} requires {field.name}"
 
 
-def _profile(file: _File) -> AgentProfile:
-    entry = _validated(ProfileEntry, parse_mapping(file.text, file.invalid), file)
-    return AgentProfile(name=file.name, digest=file.digest, **entry.model_dump())
+def _turn_profile(
+    file: _File,
+    content: dict[Any, Any],
+    clients: Mapping[str, AgentClient],
+    schemas: Mapping[str, AnswerSchema],
+) -> TurnProfile:
+    entry = _validated(TurnProfileEntry, content, file)
+    settings = AgentSettings(
+        model=entry.model, effort=entry.effort, args=entry.args, command=entry.command
+    )
+    problems: list[str] = []
+    if entry.client not in clients:
+        known = ", ".join(sorted(clients))
+        problems.append(f"client: {entry.client} is not supported; known clients: {known}")
+    else:
+        try:
+            clients[entry.client].check(settings)
+        except ValueError as error:
+            problems.append(str(error))
+        if entry.session and not clients[entry.client].remembers:
+            problems.append(f"session: client {entry.client} remembers nothing to go on with")
+    if entry.output != _ANY_TEXT and entry.output not in schemas:
+        problems.append(f"output: there is no schemas/{entry.output}.json")
+    if problems:
+        raise _invalid_entry(file, problems)
+    schema = None if entry.output == _ANY_TEXT else schemas[entry.output]
+    noticed = entry.model_dump(mode="json", exclude={"timeout_minutes", "session"})
+    return TurnProfile(
+        name=file.name,
+        digest=digest(json.dumps([noticed, schema and schema.content]).encode()),
+        client=entry.client,
+        settings=settings,
+        output=schema.name if schema else None,
+        session=entry.session and _session_rule(entry.session),
+        env=entry.env,
+        timeout_minutes=entry.timeout_minutes,
+        instructions=entry.instructions,
+    )
+
+
+def _session_rule(entry: SessionEntry) -> SessionRule:
+    unit = {"m": "minutes", "h": "hours", "d": "days"}[entry.reuse_within[-1]]
+    return SessionRule(
+        reuse_within=timedelta(**{unit: int(entry.reuse_within[:-1])}),
+        resumes_expired=entry.when_expired == "resume",
+    )
+
+
+def _schema(file: _File) -> AnswerSchema:
+    try:
+        content = json.loads(file.text)
+    except json.JSONDecodeError as error:
+        raise file.invalid(f"not valid JSON at line {error.lineno}: {error.msg}") from None
+    problems = list(schema_problems(content))
+    if not problems and content["type"] != "object":
+        problems.append("the schema: type must be object, or some agents refuse it")
+    if problems:
+        raise _invalid_entry(file, problems)
+    return AnswerSchema(name=file.name, path=file.path, content=content)
 
 
 def _validated[Entry: Section](entry: type[Entry], content: dict[Any, Any], file: _File) -> Entry:

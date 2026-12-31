@@ -74,6 +74,8 @@ class ApprovalService:
             lines = await self._gate(approval.gate, operation.operation_id, caller)
         else:
             lines = _start(snapshot)
+        if approval.reason:
+            lines.insert(0, f"reason: {approval.reason}")
         return ApprovalReview(approval, operation, tuple(lines))
 
     async def decide(

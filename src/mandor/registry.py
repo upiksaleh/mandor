@@ -6,6 +6,7 @@ from importlib.metadata import EntryPoint, entry_points
 
 from mandor.sdk import (
     API_VERSION,
+    AgentClient,
     CodeHost,
     ErrorCode,
     EventSource,
@@ -19,7 +20,15 @@ from mandor.sdk import (
 )
 
 GROUP = "mandor.plugins"
-BUILT_IN = ("builtin", "github", "local_runner", "push_branch", "speckit")
+BUILT_IN = (
+    "builtin",
+    "claude_code",
+    "codex",
+    "github",
+    "local_runner",
+    "push_branch",
+    "speckit",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +49,7 @@ class Extensions:
     event_sources: Mapping[str, EventSource]
     resource_providers: Mapping[str, ResourceProvider]
     code_hosts: Mapping[str, CodeHost]
+    agent_clients: Mapping[str, AgentClient]
 
 
 def extensions(
@@ -59,6 +69,7 @@ def extensions(
         _provided(((p.name, p.plugin.event_sources) for p in plugins), contexts),
         _provided(((p.name, p.plugin.resource_providers) for p in plugins), contexts),
         _provided(((p.name, p.plugin.code_hosts) for p in plugins), contexts),
+        _provided(((p.name, p.plugin.agent_clients) for p in plugins), contexts),
     )
 
 

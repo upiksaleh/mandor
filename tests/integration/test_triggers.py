@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_github import TOKEN, Access
 from typer.testing import CliRunner
 
 from mandor.app import Container
 from mandor.cli.main import app
 from mandor.config.loader import load_config
 from mandor.core.events.model import Event, EventOutcome
-from mandor.core.operations.model import Operation, PromptSnapshot
+from mandor.core.operations.model import Operation, OperationState, PromptSnapshot
 from mandor.sdk.errors import ErrorCode, MandorError
 from mandor.sdk.event_source import IncomingEvent, WorkItemContent
 from mandor.storage.database import open_engine
@@ -59,6 +60,8 @@ LABELED = IncomingEvent(
     external_ref="owner/app#12",
     actor_ref="github:octocat",
     actor_is_trusted=True,
+    author_ref="github:octocat",
+    author_is_trusted=True,
     occurred_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
     payload=WorkItemContent(
         title="Export {{ fails }}", body=BODY, url="https://github.com/owner/app/issues/12"
@@ -200,6 +203,225 @@ def test_label_that_was_not_just_added_starts_nothing(ready: Path, change: Any) 
     assert _operations(ready) == []
 
 
+REVIEWED = replace(
+    LABELED,
+    event_type="github.pull_request.changes_requested",
+    delivery_id="review:80",
+    external_ref="owner/app#13",
+    after=("bug",),
+    details={"review": {"author": "github:octocat", "body": "{{ 1 }}", "comments": "a.py:3: no"}},
+    branch="feat/12-export",
+)
+
+
+@pytest.fixture
+def revising(ready: Path) -> Path:
+    """An installation in which a review also starts something, the workflow `revise`."""
+    _workflow(ready, "revise").write_text(
+        "version: 1\nprompt: implement\nrole: developer\napproval: none\n"
+        "trigger:\n  event: github.pull_request.changes_requested\n  input:\n"
+        "    task: '{{ review.author }}: {{ review.body }} ({{ review.comments }})'\n"
+    )
+    return ready
+
+
+def test_review_starts_an_operation_with_what_the_reviewer_wrote(revising: Path) -> None:
+    [outcome] = _outcomes(revising, REVIEWED)
+    assert outcome.workflow == "revise"
+    operation, snapshot = _stored(revising, outcome.operation_id)
+    assert snapshot.prompt.endswith("github:octocat: {{ 1 }} (a.py:3: no)\n")
+    assert operation.requester == "github:octocat"
+    assert (
+        _run(revising, "event", "list")
+        .splitlines()[0]
+        .endswith("  owner/app#13  changes requested  example")
+    )
+    # Whoever takes the operation learns where the earlier work is.
+    assert _claimed_branch(revising) == "feat/12-export"
+
+
+def test_review_that_is_reported_twice_starts_one_operation(revising: Path) -> None:
+    async def receive() -> list[Event | None]:
+        async with Container(revising).application() as application:
+            receive = application.events.receive
+            return [await receive("github", REVIEWED, f"cor_{n}") for n in range(2)]
+
+    first, second = asyncio.run(receive())
+    assert (first is not None, second) == (True, None)
+    _dispatch(revising)
+    assert len(_operations(revising)) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "reason"),
+    [
+        (
+            {"actor_ref": "github:stranger", "actor_is_trusted": False},
+            ErrorCode.PROJECT_ACCESS_DENIED,
+            "github:stranger has no say in owner/app; somebody who has must do it",
+        ),
+        (
+            {"is_from_fork": True},
+            ErrorCode.EVENT_INVALID,
+            "the branch of owner/app#13 is in a fork, which mandor cannot push to",
+        ),
+    ],
+)
+def test_review_nothing_can_come_of_is_explained(
+    revising: Path, change: Any, code: ErrorCode, reason: str
+) -> None:
+    _receive(revising, replace(REVIEWED, **change))
+    assert _dispatch(revising) == []
+    assert _operations(revising) == []
+    assert _run(revising, "event", "list").splitlines()[1:] == [f"  {code}: {reason}"]
+
+
+LIMIT = "revise was started as often for this as its max_runs allows (5); raise it to go on"
+
+
+def _reviews(count: int, first: int = 1, **changes: Any) -> list[IncomingEvent]:
+    numbers = range(first, first + count)
+    return [replace(REVIEWED, delivery_id=f"review:{n}", **changes) for n in numbers]
+
+
+@pytest.fixture
+def answering(revising: Path, github: Any, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The same installation, with a way to answer on GitHub."""
+    settings = "{github: {credential_ref: 'env://MANDOR_GITHUB_TOKEN'}}"
+    revising.write_text(f"{CONFIG}plugins: {{settings: {settings}}}\n")
+    monkeypatch.setenv("MANDOR_GITHUB_TOKEN", TOKEN)
+    for _ in range(14):
+        github.add_issue("owner/app", Access("ada"))
+    return revising
+
+
+def test_reviews_do_not_go_round_in_circles(answering: Path, github: Any) -> None:
+    _receive(answering, *_reviews(7))
+    *started, sixth, seventh = _dispatch(answering)
+    assert all(event.outcomes and event.outcomes[0].operation_id for event in started)
+    refused = EventOutcome(workflow="revise", error=ErrorCode.RUN_LIMIT_REACHED, reason=LIMIT)
+    assert (sixth.outcomes, seventh.outcomes) == ((refused,), (refused,))
+    assert len(_operations(answering)) == 5
+    shown = _run(answering, "event", "list").splitlines()[:2]
+    assert shown[1] == f"  revise: RUN_LIMIT_REACHED: {LIMIT}"
+    # Whoever reviews does not look at mandor, so it says so there, and does not repeat itself.
+    [comment] = github.comments["owner/app", 13]
+    assert comment["body"].startswith(f"Nothing was started: {LIMIT}.")
+    audit = _run(answering, "audit", "show", comment["body"].split("mandor:")[1].split()[0])
+    assert "create_comment succeeded, requested by github:octocat\n" in audit
+    assert "    policy: mandor tells why it does nothing\n" in audit
+
+    # Neither other work nor other workflows count, and an operator decides about every run.
+    [other] = _outcomes(answering, *_reviews(1, 8, external_ref="owner/app#14"))
+    assert other.operation_id
+    assert _outcomes(answering)[0].operation_id
+    run = ("workflow", "run", "revise", "--project", "example", "--input", "task=x")
+    assert _run(answering, *run).startswith("op_")
+    rule = _workflow(answering, "revise")
+    rule.write_text(f"{rule.read_text()}max_runs: 6\n")
+    [raised] = _outcomes(answering, *_reviews(1, 9))
+    assert raised.operation_id
+    assert len(github.comments["owner/app", 13]) == 1
+
+
+def test_limit_holds_when_nobody_can_be_told(revising: Path, github: Any) -> None:
+    # mandor has no way to sign in to GitHub here.
+    rule = _workflow(revising, "revise")
+    rule.write_text(f"{rule.read_text()}max_runs: 1\n")
+    _receive(revising, *_reviews(3))
+    outcomes = [event.outcomes and event.outcomes[0].error for event in _dispatch(revising)]
+    assert outcomes == [None, *2 * [ErrorCode.RUN_LIMIT_REACHED]]
+    assert github.comments == {}
+
+
+def test_last_run_is_not_refused_after_a_crash(
+    revising: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def die(repository: SqlEventRepository, *arguments: object) -> None:
+        raise RuntimeError("killed")
+
+    rule = _workflow(revising, "revise")
+    rule.write_text(f"{rule.read_text()}max_runs: 1\n")
+    _receive(revising, REVIEWED)
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlEventRepository, "settle", die)
+        with pytest.raises(RuntimeError, match="killed"):
+            _dispatch(revising)
+    [event] = _dispatch(revising)
+    assert event.outcomes == (
+        EventOutcome(workflow="revise", operation_id=_operations(revising)[0]),
+    )
+
+
+OUTSIDER = replace(LABELED, author_ref="github:stranger", author_is_trusted=False)
+WHY = "github:stranger wrote this, and has no say in owner/app"
+
+
+def test_text_of_an_outsider_waits_until_somebody_has_read_it(ready: Path) -> None:
+    [outcome] = _outcomes(ready, OUTSIDER)
+    operation, snapshot = _stored(ready, outcome.operation_id)
+    assert operation.state is OperationState.AWAITING_APPROVAL
+    status = _run(ready, "operation", "status", operation.operation_id)
+    assert f"  waits because: {WHY}\n" in status
+    approval = _run(ready, "approval", "list").split()[0]
+    shown = _run(ready, "approval", "approve", approval, "--yes")
+    assert f"\nreason: {WHY}\n" in shown
+    # The whole prompt, so nothing gets past whoever decides.
+    assert "\n".join(f"  {line}" for line in snapshot.prompt.splitlines()) in shown
+    assert _stored(ready, outcome.operation_id)[0].state is OperationState.QUEUED
+    audit = _run(ready, "audit", "show", operation.operation_id)
+    assert f"policy: agent has role developer; an operator has to approve: {WHY}\n" in audit
+
+
+def test_text_of_an_insider_is_worked_on_at_once(ready: Path) -> None:
+    [outcome] = _outcomes(ready)
+    assert _stored(ready, outcome.operation_id)[0].state is OperationState.QUEUED
+
+
+@pytest.mark.parametrize(
+    ("mode", "incoming", "state", "reason"),
+    [
+        ("none", OUTSIDER, OperationState.QUEUED, None),
+        ("before_run", OUTSIDER, OperationState.AWAITING_APPROVAL, WHY),
+        ("before_run", LABELED, OperationState.AWAITING_APPROVAL, None),
+        ("untrusted", OUTSIDER, OperationState.AWAITING_APPROVAL, WHY),
+        ("untrusted", LABELED, OperationState.QUEUED, None),
+    ],
+)
+def test_workflow_decides_who_has_to_be_asked(
+    ready: Path, mode: str, incoming: IncomingEvent, state: OperationState, reason: str | None
+) -> None:
+    rule = _workflow(ready)
+    rule.write_text(f"{rule.read_text()}approval: {mode}\n")
+    [outcome] = _outcomes(ready, incoming)
+    operation, _ = _stored(ready, outcome.operation_id)
+    assert operation.state is state
+    status = _run(ready, "operation", "status", operation.operation_id)
+    assert (f"  waits because: {reason}\n" in status) is (reason is not None)
+
+
+def test_operator_who_starts_it_needs_no_approval(ready: Path) -> None:
+    run = ("workflow", "run", "implement", "--project", "example", "--input", "task=x")
+    operation, _ = _stored(ready, _run(ready, *run).strip())
+    assert operation.state is OperationState.QUEUED
+
+
+def test_label_without_a_branch_starts_from_the_default_one(ready: Path) -> None:
+    _outcomes(ready)
+    assert _claimed_branch(ready) is None
+
+
+def _claimed_branch(config_file: Path) -> str | None:
+    async def run() -> str | None:
+        container = Container(config_file)
+        async with container.worker() as worker:
+            claim = await worker._leases.claim()
+        assert claim is not None
+        return claim.branch
+
+    return asyncio.run(run())
+
+
 def test_refused_workflow_does_not_stop_the_others(ready: Path) -> None:
     rule = _workflow(ready).read_text()
     _workflow(ready, "another").write_text(rule.replace("role: developer", "role: planner"))
@@ -293,7 +515,7 @@ def test_events_do_not_wait_for_a_running_agent(ready: Path, worker: subprocess.
     _receive(ready, LABELED)
     _wait_for(started.exists)
     rule = _workflow(ready)
-    rule.write_text(rule.read_text().replace("approval: none", "approval: before_run"))
+    rule.write_text(rule.read_text() + "approval: before_run\n")
     _receive(ready, replace(LABELED, delivery_id="delivery-2"))
     _wait_for(lambda: _run(ready, "approval", "list") != "no pending approvals\n")
     waiting, running = _operations(ready)

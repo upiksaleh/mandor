@@ -123,7 +123,8 @@ def warnings_of(content: Mapping[Any, Any]) -> list[str]:
     return [
         f"step {step.get('id')}: has no timeout, so Spec Kit stops it after 300 seconds"
         for step, _, _ in _walk(content.get("steps"))
-        if _type(step) == "prompt" and "timeout" not in step
+        if "timeout" not in step
+        and (_type(step) == "prompt" or "mandor agent run" in str(step.get("run")))
     ]
 
 

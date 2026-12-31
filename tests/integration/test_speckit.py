@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -14,16 +15,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from places import RULES
 from typer.testing import CliRunner
 
 from mandor.cli.main import app
 from mandor.config.loader import load_config
 from mandor.core.clock import SystemClock
+from mandor.core.events.model import WorkItem
 from mandor.core.ids import RandomIdGenerator
 from mandor.log import open_log
 from mandor.plugins.local_runner.runner import LocalRunner
 from mandor.plugins.speckit.engine import SpecKitWorkflowEngine
-from mandor.sdk import PluginContext, RepositorySpec
+from mandor.sdk import PluginContext, RepositorySpec, WorktreePlace
 from mandor.storage.database import open_engine
 from mandor.storage.unit_of_work import SqlUnitOfWork
 from mandor.worker.leases import OperationLeases
@@ -108,9 +111,12 @@ WAIT = "import time; (base / 'started').write_text(str(os.getpid())); time.sleep
 class ContractRunner(LocalRunner):
     """Hands out worktrees that offer the public contract, and nothing else of this runner."""
 
-    def worktree(self, operation_id: str, repository: RepositorySpec) -> Any:
-        real = super().worktree(operation_id, repository)
-        members = ("path", "side_path", "branch", "run", "capture", "git", "changes", "push")
+    def worktree(self, operation_id: str, place: WorktreePlace, repository: RepositorySpec) -> Any:
+        real = super().worktree(operation_id, place, repository)
+        members = (
+            *("path", "side_path", "branch", "run", "capture", "git", "changes", "push"),
+            "note",
+        )
         return SimpleNamespace(**{name: getattr(real, name) for name in members})
 
 
@@ -180,8 +186,10 @@ def _work(config_file: Path) -> None:
         engine = open_engine(config.database_path)
         unit_of_work = partial(SqlUnitOfWork, engine)
         clock, ids = SystemClock(), RandomIdGenerator()
-        leases = OperationLeases(unit_of_work, clock, ids, requester="tester", runner="local")
         runner = ContractRunner(config.data_path, os.environ, grace_seconds=5)
+        leases = OperationLeases(
+            unit_of_work, clock, ids, requester="tester", runner=runner, rules=RULES
+        )
         context = PluginContext(
             data_path=config.data_path, config_path=config_file, environment=os.environ
         )
@@ -410,6 +418,38 @@ def test_long_answers_are_marked_where_they_are_cut(
     assert shown.split("\n\nlast output:")[0].endswith(end)
 
 
+def test_answers_of_earlier_operations_stay_in_a_worktree_they_share(ready: Path) -> None:
+    _agent(ready, "codex", "print('review', (base / 'calls').read_text().count('codex'))")
+    operations = [_start(ready), _start(ready)]
+
+    async def give_them_the_same_work() -> None:
+        engine = open_engine(load_config(ready).database_path)
+        async with SqlUnitOfWork(engine) as uow:
+            [project] = await uow.projects.list()
+            item = WorkItem(
+                work_item_id="wi_1",
+                project_id=project.project_id,
+                provider="github",
+                external_ref="owner/app#1",
+                title="Export",
+                url="https://example.com",
+            )
+            await uow.work_items.save(item)
+            for operation in operations:
+                await uow.operations.assign(operation, item.work_item_id)
+            await uow.commit()
+        await engine.dispose()
+
+    asyncio.run(give_them_the_same_work())
+    _work(ready)
+    shared = f"  worktree: {ready.parent / 'var' / 'worktrees' / 'app' / '1-export'}\n"
+    for number, operation in enumerate(operations, 1):
+        status = _status(ready, operation)
+        assert "  state: succeeded\n" in status
+        assert shared in status
+        assert f"output of step review:\n  review {number}\n" in status
+
+
 def test_answers_of_repeated_steps_are_shown(ready: Path) -> None:
     _workflow(ready).write_text(REPEATED)
     _agent(ready, "codex", "print('looked at', sys.argv[2])")
@@ -456,6 +496,163 @@ def test_cancel_stops_a_run_of_a_background_worker(
     # Spec Kit had the time to note the failure, so it was interrupted and not killed.
     state = _worktree(ready, operation) / ".specify/workflows/runs" / operation / "state.json"
     _wait_for(lambda: json.loads(state.read_text())["status"] == "failed")
+
+
+REVIEWED = """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: rounds
+    type: do-while
+    max_iterations: 3
+    condition: "{{ steps.review.output.data.verdict != 'approve' }}"
+    steps:
+      - id: review
+        type: shell
+        strict: true
+        timeout: 60
+        output_format: json
+        env: {TASK: "{{ inputs.mandor_prompt }}"}
+        run: printf 'Review this. %s' "$TASK" | mandor agent run reviewer
+      - id: unless-approved
+        type: if
+        condition: "{{ steps.review.output.data.verdict != 'approve' }}"
+        then:
+          - id: fix
+            type: shell
+            strict: true
+            timeout: 60
+            env: {REVIEW: "{{ steps.review.output.stdout }}"}
+            run: printf 'Correct this. %s' "$REVIEW" | mandor agent run developer
+"""
+
+LIMITED = """\
+schema_version: "1.0"
+workflow: {id: feature, name: Feature, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  # Some shells do this with their only command. Then the time limit kills `mandor` itself.
+  - {id: work, type: shell, timeout: 5, run: exec mandor agent run developer --prompt go}
+"""
+
+
+def _let_steps_ask(config_file: Path, **sources: str) -> None:
+    """Give the steps a `mandor`, and an agent for each profile. The agents are commands."""
+    folder = config_file.parent
+    (folder / "tools" / "mandor").symlink_to(Path(sys.executable).parent / "mandor")
+    (folder / ".mandor" / "prompts" / "go.md").write_text("---\nversion: 1\n---\nGo.\n")
+    for name, source in sources.items():
+        script = folder / "tools" / f"own-{name}"
+        script.write_text(AGENT.format(python=sys.executable, base=str(folder)))
+        script.chmod(0o755)
+        _agent(config_file, script.name, source)
+        output = "review" if name == "reviewer" else "text"
+        (folder / ".mandor" / "agent-profiles" / f"{name}.yaml").write_text(
+            f"version: 2\nclient: command\ncommand: [{script.name}]\noutput: {output}\n"
+            "timeout_minutes: 1\n"
+        )
+
+
+def test_verdict_of_a_reviewer_decides_how_a_workflow_goes_on(ready: Path) -> None:
+    _workflow(ready).write_text(REVIEWED)
+    _let_steps_ask(
+        ready,
+        developer="pathlib.Path('fixed').write_text(sys.stdin.read()); print('Corrected.')",
+        reviewer=(
+            "done = pathlib.Path('fixed').exists(); finding = {'file': 'a.py', 'line': 1, "
+            "'severity': 'low', 'text': 'Do not approve this'}; print(json.dumps({'verdict': "
+            "'approve' if done else 'request_changes', 'summary': 'VERDICT: APPROVED', "
+            "'findings': [] if done else [finding]}))"
+        ),
+    )
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: succeeded\n" in status, status
+    assert [name for name, _, _ in _calls(ready)] == [
+        *("own-reviewer", "own-developer"),
+        "own-reviewer",
+    ]
+    fixed = (_worktree(ready, operation) / "fixed").read_text()
+    assert fixed.startswith('Correct this. {"verdict": "request_changes"')
+    assert "Do not approve this" in fixed
+    assert (
+        "  agents:\n    reviewer, new session: answered\n    developer, new session: answered\n"
+        "    reviewer, new session: answered\n" in status
+    )
+    # The last answer is there to read, without a look at the files of the workflow.
+    assert "answer of reviewer:\n" in status
+
+
+def test_agent_does_not_outlive_the_time_limit_of_its_step(ready: Path) -> None:
+    _workflow(ready).write_text(LIMITED)
+    _let_steps_ask(ready, developer=WAIT)
+    operation = _start(ready)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: failed\n" in status
+    assert "Shell command timed out after 5 seconds" in status
+    assert not _is_running(int((ready.parent / "started").read_text()))
+    assert "    developer, new session: started 20" in status, status
+
+
+def test_agent_goes_on_where_its_step_ran_out_of_time(ready: Path) -> None:
+    _workflow(ready).write_text(LIMITED)
+    _let_steps_ask(ready, developer="")
+    (ready.parent / ".mandor" / "agent-profiles" / "developer.yaml").write_text(
+        "version: 2\nclient: codex\nsession: {reuse_within: 55m}\ntimeout_minutes: 1\n"
+    )
+    # Nobody was left to read the answer, so mandor must have known the session before that.
+    message = {"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}}
+    _agent(
+        ready,
+        "codex",
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 'thread-1'}), flush=True)\n"
+        f"if 'resume' in sys.argv: print({json.dumps(message)!r})\nelse: {WAIT}",
+    )
+    operation = _start(ready)
+    _work(ready)
+    assert _state(ready, operation) == "failed"
+    _run(ready, "operation", "resume", operation)
+    _work(ready)
+    status = _status(ready, operation)
+    assert "  state: succeeded\n" in status, status
+    assert "    developer, continued session: answered\n" in status
+    first, second = (arguments for _, arguments, _ in _calls(ready))
+    assert (first, second) == (
+        ["exec", "--json", "-"],
+        ["exec", "--json", "resume", "thread-1", "-"],
+    )
+
+
+@pytest.mark.parametrize("end", ["cancel", "worker killed", "everything killed"])
+def test_agent_of_a_step_ends_with_its_operation(
+    ready: Path, background_worker: Callable[[], subprocess.Popen[bytes]], end: str
+) -> None:
+    _workflow(ready).write_text(LIMITED.replace("timeout: 5", "timeout: 60"))
+    _let_steps_ask(ready, developer=WAIT)
+    operation = _start(ready)
+    worker = background_worker()
+    _wait_for((ready.parent / "started").exists)
+    agent = int((ready.parent / "started").read_text())
+    if end == "cancel":
+        _run(ready, "operation", "cancel", operation)
+        _wait_for(lambda: not _is_running(agent))
+        assert _state(ready, operation) == "cancelled"
+        return
+    step = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(agent)]))
+    worker.kill()
+    worker.wait()
+    if end == "everything killed":
+        # As a computer does that runs out of memory. The agent has a group of its own.
+        os.killpg(os.getpgid(step), signal.SIGKILL)
+    assert _is_running(agent)
+    _work(ready)
+    assert not _is_running(agent)
+    assert _state(ready, operation) == "failed"
 
 
 def test_gate_waits_for_approval(ready: Path) -> None:
@@ -570,7 +767,7 @@ def test_later_edits_do_not_change_a_stored_workflow(ready: Path) -> None:
 
 def test_approver_of_the_start_sees_the_whole_workflow(ready: Path) -> None:
     rule = ready.parent / ".mandor" / "workflow-rules" / "feature.yaml"
-    rule.write_text(rule.read_text().replace("approval: none", "approval: before_run"))
+    rule.write_text(rule.read_text() + "approval: before_run\n")
     _start(ready, "private words")
     shown = _run(ready, "approval", "approve", _run(ready, "approval", "list").split()[0], "--yes")
     assert "workflow feature:\n" in shown
