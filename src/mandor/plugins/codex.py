@@ -85,7 +85,7 @@ class Codex:
             if re.search(r"usage limit|rate limit|quota", message, re.I):
                 reset = re.search(r"try again at\s+([^.]*)", message, re.I)
                 raise MandorError(
-                    ErrorCode.RUNNER_UNAVAILABLE,
+                    ErrorCode.RUNNER_EXECUTION_FAILED,
                     f"codex: {message}",
                     details={
                         "quota": True,

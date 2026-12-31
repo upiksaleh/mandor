@@ -109,7 +109,7 @@ class TurnService:
             if error.details.get("quota"):
                 waiting = profile.on_limit == "wait"
                 error = MandorError(
-                    error.code,
+                    ErrorCode.RUNNER_UNAVAILABLE,
                     error.message,
                     details={**error.details, "wait_for_quota": waiting},
                     retryable=waiting,

@@ -93,7 +93,7 @@ def _failed(message: str) -> MandorError:
     match = re.search(r"(?:session limit|usage limit).*?resets?\s+([^\n]+)", message, re.I)
     if match or re.search(r"session limit|usage limit|rate limit|quota", message, re.I):
         return MandorError(
-            ErrorCode.RUNNER_UNAVAILABLE,
+            ErrorCode.RUNNER_EXECUTION_FAILED,
             message,
             details={"quota": True, "reset": match.group(1).strip() if match else ""},
             retryable=True,

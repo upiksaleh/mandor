@@ -19,6 +19,8 @@ def migrate(ctx: typer.Context) -> None:
     result = asyncio.run(container_of(ctx).migrate_database())
     typer.echo(f"revision before: {result.before or 'none'}")
     typer.echo(f"revision after: {result.after}")
+    if result.intermediate:
+        typer.echo(f"migrations: {', '.join(result.intermediate)}")
 
 
 @db_app.command("backup")

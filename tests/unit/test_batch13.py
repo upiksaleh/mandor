@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -35,19 +36,20 @@ def test_failed_operation_can_be_cancelled_while_retry_waits() -> None:
 def test_agent_clients_mark_quota_errors(client: AgentClient, output: str) -> None:
     with pytest.raises(MandorError) as caught:
         client.read(1, output)
-    assert caught.value.code is ErrorCode.RUNNER_UNAVAILABLE
+    assert caught.value.code is ErrorCode.RUNNER_EXECUTION_FAILED
     assert caught.value.retryable
     assert caught.value.details["quota"] is True
 
 
 def test_backup_uses_private_destination_and_rejects_overwrite(tmp_path: Path) -> None:
     source, destination = tmp_path / "mandor.db", tmp_path / "copy.db"
-    with sqlite3.connect(source) as connection:
+    with closing(sqlite3.connect(source)) as connection:
         connection.execute("create table values_(value)")
         connection.execute("insert into values_ values (1)")
+        connection.commit()
     backup(source, destination)
     assert destination.stat().st_mode & 0o777 == 0o600
-    with sqlite3.connect(destination) as connection:
+    with closing(sqlite3.connect(destination)) as connection:
         assert connection.execute("select * from values_").fetchall() == [(1,)]
     with pytest.raises(MandorError):
         backup(source, destination)

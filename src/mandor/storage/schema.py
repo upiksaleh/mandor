@@ -22,6 +22,7 @@ MIGRATE_HINT = "run `mandor db migrate`"
 class MigrationResult:
     before: str | None
     after: str | None
+    intermediate: tuple[str, ...] = ()
 
 
 async def migrate(path: Path) -> MigrationResult:
@@ -39,7 +40,14 @@ async def migrate(path: Path) -> MigrationResult:
         before = context.get_current_revision()
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
-        return MigrationResult(before, context.get_current_revision())
+        after = context.get_current_revision()
+        revisions = [script.revision for script in _scripts().walk_revisions()]
+        if before in revisions and after in revisions:
+            first, last = revisions.index(after), revisions.index(before)
+            intermediate = tuple(reversed(revisions[first + 1 : last]))
+        else:
+            intermediate = ()
+        return MigrationResult(before, after, intermediate)
 
     engine = open_engine(path)
     try:
