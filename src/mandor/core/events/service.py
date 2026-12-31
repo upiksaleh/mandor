@@ -12,6 +12,7 @@ from mandor.core.clock import Clock
 from mandor.core.digest import digest
 from mandor.core.events.model import Event, EventOutcome, WorkItem
 from mandor.core.ids import IdGenerator, IdPrefix
+from mandor.core.merging.service import MergeService
 from mandor.core.operations.control import OperationControl
 from mandor.core.operations.model import Operation, OperationState
 from mandor.core.operations.start import OperationStart, StartOperation
@@ -43,6 +44,7 @@ class EventService:
         ids: IdGenerator,
         approvals: ApprovalService,
         control: OperationControl,
+        merges: MergeService,
     ) -> None:
         self._unit_of_work = unit_of_work
         self._operation_start = operation_start
@@ -52,6 +54,7 @@ class EventService:
         self._ids = ids
         self._approvals = approvals
         self._control = control
+        self._merges = merges
 
     async def list(self) -> Sequence[ListedEvent]:
         """Return the newest events first."""
@@ -189,6 +192,7 @@ class EventService:
             command = {
                 "approve": "decide_approval",
                 "reject": "decide_approval",
+                "merge": "add_merge",
                 "stop": "cancel_operation",
                 "retry": "resume_operation",
             }.get(name, "start_operation")
@@ -233,10 +237,12 @@ class EventService:
                 operation = await self._start_comment(event, project, "review-pr", caller, arg)
             elif name == "run" and arg:
                 operation = await self._start_comment(event, project, arg, caller)
-            elif name == "merge":
-                raise MandorError(
-                    ErrorCode.PUBLISH_POLICY_BLOCKED, "merge queue is not available yet"
+            elif name == "merge" and not arg:
+                queue = self._merges.queue(project.name, event.repository)
+                entry = await self._merges.add(
+                    queue, int(event.external_ref.rpartition("#")[2]), caller
                 )
+                return EventOutcome(operation_id=entry.operation_id, reason="merge accepted")
             else:
                 raise MandorError(ErrorCode.EVENT_INVALID, "unknown command or invalid arguments")
         except MandorError as error:

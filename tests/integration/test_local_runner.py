@@ -553,3 +553,31 @@ async def test_start_time_from_ps_identifies_a_process() -> None:
     assert first
     assert await process.started_from_ps(os.getpid()) == first
     assert await process.started_from_ps(2**22 + 1) is None
+
+
+async def test_trial_merge_leaves_the_clone_alone_even_on_conflict(clone: Path) -> None:
+    origin = clone.parent / "origin"
+    base = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "switch", "-c", "topic", "HEAD~1")
+    head = _commit(origin, "other")
+    (clone / "first").write_text("local edit")
+    runner = _runner(clone)
+    tree = await runner.merge_tree(_repository(clone), "topic", head, base)
+    assert tree and _git(clone, "ls-tree", "--name-only", tree).splitlines() == [
+        "first",
+        "other",
+        "second",
+    ]
+    (origin / "second").write_text("different")
+    _git(origin, "add", "second")
+    _git(origin, "commit", "-m", "conflict")
+    with pytest.raises(MandorError):
+        await runner.merge_tree(_repository(clone), "topic", head, base)
+    assert (
+        await runner.merge_tree(
+            _repository(clone), "topic", _git(origin, "rev-parse", "HEAD"), base
+        )
+        is None
+    )
+    assert (clone / "first").read_text() == "local edit"
+    assert _git(clone, "branch", "--show-current") == "main"

@@ -35,6 +35,7 @@ class ListedReview(BaseModel):
     body: str | None
     state: str
     author_association: str
+    commit_id: str | None = None
     submitted_at: AwareDatetime | None = None
     """Missing while somebody still works on the review."""
 

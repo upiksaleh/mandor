@@ -383,3 +383,29 @@ class ProjectMembershipRow(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.project_id"), primary_key=True)
     agent: Mapped[str] = mapped_column(primary_key=True)
     role: Mapped[str]
+
+
+class MergeEntryRow(Base):
+    __tablename__ = "merge_entries"
+
+    ref: Mapped[str] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    operation_id: Mapped[str]
+    entered: Mapped[datetime] = mapped_column(UtcDateTime)
+    head: Mapped[str]
+    reason: Mapped[str]
+    state: Mapped[str]
+    manual: Mapped[bool]
+    evidence: Mapped[str]
+    since: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    base: Mapped[str]
+    expected_tree: Mapped[str]
+    inherited: Mapped[list[str]] = mapped_column(JSON)
+    notify: Mapped[bool]
+    workflow: Mapped[str | None]
+
+
+class MergePauseRow(Base):
+    __tablename__ = "merge_pauses"
+
+    ref: Mapped[str] = mapped_column(primary_key=True)

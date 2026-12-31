@@ -335,7 +335,7 @@ class FakeGitHub:
                 with suppress(BrokenPipeError):
                     self.wfile.write(content)
 
-            do_GET = do_POST = do_PATCH = do_DELETE = handle_request
+            do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = handle_request
 
             def _git(self, path: str, query: str, content: bytes, authorization: str) -> None:
                 """Let git answer itself, once the request has the right to push."""

@@ -428,6 +428,82 @@ approval: untrusted
 #     pull_request: "{{ work_item.external_ref }}"
 #     title: "{{ work_item.title }}"
 """,
+    ".mandor/workflow-rules/resolve-conflict.yaml": """\
+version: 1
+engine: speckit
+workflow: resolve-conflict
+prompt: resolve-conflict
+role: developer
+max_runs: 3
+approval: untrusted
+""",
+    ".mandor/prompts/resolve-conflict.md": """\
+---
+version: 1
+input:
+  pull_request: {type: string, required: true}
+  default_branch: {type: string, required: true}
+  title: {type: string, required: true}
+---
+Base branch: {{ input.default_branch }}
+Pull request: {{ input.pull_request }}
+Title: {{ input.title }}
+""",
+    ".specify/workflows/resolve-conflict/workflow.yml": """\
+schema_version: "1.0"
+workflow: {id: resolve-conflict, name: Resolve a merge conflict, version: 1.0.0}
+inputs:
+  mandor_prompt: {type: string, required: true}
+steps:
+  - id: merge
+    type: shell
+    strict: true
+    timeout: 600
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      set -eu
+      base=$(printenv REQUEST | sed -n 's/^Base branch: //p' | head -1)
+      git check-ref-format "refs/heads/$base"
+      git fetch --no-tags origin "refs/heads/$base"
+      git merge --no-commit --no-ff FETCH_HEAD || test -n "$(git ls-files -u)"
+  - id: resolve
+    type: shell
+    strict: true
+    timeout: 3900
+    env: {REQUEST: "{{ inputs.mandor_prompt }}"}
+    run: |
+      set -eu
+      mandor agent run developer <<END
+      Resolve the merge conflicts in the current folder. Preserve the intent of both sides.
+      Run the project tests and report their results. Do not commit or push.
+
+      $REQUEST
+      END
+      git add --all
+      git diff --cached --check
+  - id: review
+    type: shell
+    strict: true
+    timeout: 3900
+    output_format: json
+    env: {REQUEST: "{{ inputs.mandor_prompt }}", REPORT: "{{ steps.resolve.output.stdout }}"}
+    run: |
+      mandor agent run reviewer <<END
+      Review the staged resolution against both HEAD and MERGE_HEAD. Check the tests.
+      $REQUEST
+      $REPORT
+      END
+  - id: publish
+    type: shell
+    strict: true
+    timeout: 1800
+    env:
+      VERDICT: "{{ steps.review.output.data.verdict }}"
+      REPORT: "{{ steps.review.output.stdout }}"
+    run: |
+      [ "$VERDICT" = approve ] || { echo "the reviewer requested changes" >&2; exit 1; }
+      printf '%s\\n' "$REPORT" | mandor github pr --title "fix: resolve conflict" --body-file -
+""",
     ".mandor/workflow-rules/fix-ci.yaml": """\
 version: 1
 engine: speckit

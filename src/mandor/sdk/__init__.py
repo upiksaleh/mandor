@@ -30,6 +30,7 @@ from mandor.sdk.event_source import (
     Polled,
     WorkItemContent,
 )
+from mandor.sdk.merging import PullFacts
 from mandor.sdk.plugin import API_VERSION, Plugin, PluginContext
 from mandor.sdk.publisher import Published, Publisher
 from mandor.sdk.repository import RepositorySpec
@@ -121,6 +122,7 @@ __all__ = [
     "ProcessIdentity",
     "Published",
     "Publisher",
+    "PullFacts",
     "RepositorySpec",
     "ResourceCapabilities",
     "ResourcePlan",

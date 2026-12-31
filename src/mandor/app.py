@@ -23,6 +23,7 @@ from mandor.core.clock import Clock, SystemClock
 from mandor.core.events.polling import EventPolling
 from mandor.core.events.service import EventService
 from mandor.core.ids import IdGenerator, IdPrefix, RandomIdGenerator
+from mandor.core.merging.service import MergeService
 from mandor.core.operations.control import OperationControl
 from mandor.core.operations.publish import OperationPublish
 from mandor.core.operations.queries import OperationQueries
@@ -79,6 +80,7 @@ class Application:
     agents: AgentService
     approvals: ApprovalService
     events: EventService
+    merges: MergeService
     operation_control: OperationControl
     operation_publish: OperationPublish
     operation_start: OperationStart
@@ -180,7 +182,8 @@ class Container:
                     runner=runner,
                     rules=config.worktree_rules,
                 )
-                events = self._application(config, unit_of_work, found).events
+                application = self._application(config, unit_of_work, found)
+                events = application.events
                 worktrees = self._worktrees(config, unit_of_work, runner)
                 yield Worker(
                     leases,
@@ -188,6 +191,12 @@ class Container:
                     runner,
                     found.workflow_engines,
                     open_log(),
+                    queues={
+                        q.ref: partial(application.merges.advance, q, self.caller)
+                        for q in config.queues
+                    },
+                    parallel=config.worker.parallel,
+                    per_agent=config.worker.per_agent,
                     tidy=partial(worktrees.tidy, self.caller),
                     status=events.send_status
                     if any(p.status_comments for p in config.projects)
@@ -229,7 +238,11 @@ class Container:
         approvals = ApprovalService(unit_of_work, operations, self.clock, self.ids)
         start = self._operation_start(config, unit_of_work)
         control = OperationControl(*parts)
+        merges = MergeService(
+            *parts, config.queues, found.code_hosts["github"], runner, start, _loader(config)
+        )
         return Application(
+            merges=merges,
             actions=actions,
             agents=AgentService(*parts),
             approvals=approvals,
@@ -242,6 +255,7 @@ class Container:
                 self.ids,
                 approvals,
                 control,
+                merges,
             ),
             operation_control=control,
             operation_publish=self._publish(unit_of_work, found),
@@ -351,7 +365,7 @@ def _loader(config: LoadedConfig) -> DefinitionLoader:
 async def _load_definitions(config: LoadedConfig) -> Definitions:
     found = _extensions(config)
     declared = await _load_resources(config, found)
-    return await asyncio.to_thread(
+    definitions = await asyncio.to_thread(
         load_definitions,
         config.definitions_path,
         config.settings.defaults.workflow_engine,
@@ -360,6 +374,13 @@ async def _load_definitions(config: LoadedConfig) -> Definitions:
         _event_types(found),
         resource_fields(declared, await _capabilities(found)),
     )
+    for queue in config.queues:
+        for workflow in (queue.on_failure, queue.on_conflict):
+            if workflow and workflow not in definitions.workflows:
+                raise MandorError(
+                    ErrorCode.CONFIG_INVALID, f"unknown merge workflow {workflow} for {queue.ref}"
+                )
+    return definitions
 
 
 async def _load_resources(

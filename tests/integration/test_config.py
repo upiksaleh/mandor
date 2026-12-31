@@ -188,3 +188,9 @@ def test_missing_file_is_named(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["--config", str(path), "config", "validate"])
     assert result.exit_code == 1
     assert result.stderr.startswith(f"CONFIG_INVALID: {path}: configuration file not found; ")
+
+
+@pytest.mark.parametrize("limits", ["parallel: 0", "per_agent: {claude: -1}", "parallel: true"])
+def test_worker_limits_are_positive_integers(config_file: Path, limits: str) -> None:
+    config_file.write_text(f"version: 1\nworker: {{{limits}}}\n")
+    assert _problem_paths(config_file)[0].startswith("worker.")

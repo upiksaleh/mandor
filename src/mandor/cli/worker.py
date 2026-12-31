@@ -8,7 +8,7 @@ from mandor.cli.context import container_of
 
 
 async def serve(container: Container) -> None:
-    """Run the worker until SIGINT or SIGTERM, then stop its agent and return."""
+    """Run the worker until SIGINT or SIGTERM, then stop its agents and return."""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for number in (signal.SIGINT, signal.SIGTERM):
@@ -27,5 +27,5 @@ def _group() -> None:
 
 @worker_app.command()
 def run(ctx: typer.Context) -> None:
-    """Run queued operations one after another until interrupted. Logs go to standard error."""
+    """Run operations and merge queues until interrupted. Logs go to standard error."""
     asyncio.run(serve(container_of(ctx)))

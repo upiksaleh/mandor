@@ -26,6 +26,7 @@ from mandor.plugins.github.webhooks import SECRET, delivery_of, parse, require_g
 from mandor.sdk import (
     CheckResult,
     CheckStatus,
+    ErrorCode,
     EventType,
     IncomingEvent,
     MandorError,
@@ -84,15 +85,17 @@ class _Branch(BaseModel):
 
 
 class _Base(BaseModel):
+    ref: str = ""
+    sha: str = ""
     repo: _Repository
 
 
-class _Pull(_Issue):
+class Pull(_Issue):
     head: _Branch
     base: _Base
 
 
-class _Pulls(RootModel[list[_Pull]]):
+class _Pulls(RootModel[list[Pull]]):
     pass
 
 
@@ -124,7 +127,7 @@ class _IssueEvent(BaseModel):
     label: _Label | None = None
 
 
-class _IssueEvents(RootModel[list[_IssueEvent]]):
+class IssueEvents(RootModel[list[_IssueEvent]]):
     pass
 
 
@@ -140,7 +143,7 @@ class _Labeled(BaseModel):
 
 
 class _LabeledPull(BaseModel):
-    pull_request: _Pull
+    pull_request: Pull
     label: _Label | None = None
     repository: _Repository
     sender: User
@@ -168,7 +171,7 @@ class _CommentWebhook(BaseModel):
 
 
 class _Submitted(BaseModel):
-    pull_request: _Pull
+    pull_request: Pull
     review: ListedReview
 
 
@@ -179,7 +182,7 @@ class _ClosedIssue(BaseModel):
 
 
 class _ClosedPull(BaseModel):
-    pull_request: _Pull
+    pull_request: Pull
     repository: _Repository
     sender: User
 
@@ -286,7 +289,7 @@ class GitHubEvents:
             if commented.issue.pull_request:
                 api = await self._identities.sign_in("bot", _PERMISSIONS)
                 pull = await api.request(
-                    commented.repository.full_name, "GET", f"/pulls/{target.number}", _Pull
+                    commented.repository.full_name, "GET", f"/pulls/{target.number}", Pull
                 )
                 if not pull:
                     return None
@@ -359,7 +362,7 @@ class GitHubEvents:
                     reported[pull.number] = pull.head.sha
                     continue
                 summary = await _summary(api, repository, failed)
-                current = await api.request(repository, "GET", f"/pulls/{pull.number}", _Pull)
+                current = await api.request(repository, "GET", f"/pulls/{pull.number}", Pull)
                 if not current or current.head.sha != pull.head.sha:
                     continue
                 reported[pull.number] = pull.head.sha
@@ -409,7 +412,7 @@ class GitHubEvents:
                 continue
             issue = await api.request(repository, "GET", f"/issues/{number}", _ListedIssue)
             if issue and issue.pull_request:
-                issue = await api.request(repository, "GET", f"/pulls/{number}", _Pull)
+                issue = await api.request(repository, "GET", f"/pulls/{number}", Pull)
             if issue:
                 found.append(
                     _commented(
@@ -429,7 +432,7 @@ class GitHubEvents:
         """Return the labels that were added, and what was closed. This knows pull requests too."""
         api = await self._identities.sign_in("bot", _PERMISSIONS)
         newest, found = after or 0, dict[tuple[int, str], IncomingEvent]()
-        async for entry in api.entries(repository, "/issues/events", _IssueEvents, per_page=_PAGE):
+        async for entry in api.entries(repository, "/issues/events", IssueEvents, per_page=_PAGE):
             newest = max(newest, entry.id)
             if after is None or entry.id <= after:
                 break
@@ -445,7 +448,7 @@ class GitHubEvents:
                 continue
             if entry.event == "labeled" and label:
                 if issue.pull_request:
-                    pull = await api.request(repository, "GET", f"/pulls/{issue.number}", _Pull)
+                    pull = await api.request(repository, "GET", f"/pulls/{issue.number}", Pull)
                     if not pull:
                         continue
                     issue = pull
@@ -453,7 +456,7 @@ class GitHubEvents:
                     issue,
                     label,
                     *origin,
-                    event_type=PULL_REQUEST_LABELED if isinstance(issue, _Pull) else LABELED,
+                    event_type=PULL_REQUEST_LABELED if isinstance(issue, Pull) else LABELED,
                 )
             elif entry.event == "closed" and issue.state == "closed":
                 kind = PULL_REQUEST_CLOSED if issue.pull_request else CLOSED
@@ -482,7 +485,7 @@ class GitHubEvents:
             found += [await self._changes_requested(pull, review) for review in waiting]
         return newest, found
 
-    async def _changes_requested(self, pull: _Pull, review: ListedReview) -> IncomingEvent:
+    async def _changes_requested(self, pull: Pull, review: ListedReview) -> IncomingEvent:
         repository, labels = pull.base.repo.full_name, tuple(label.name for label in pull.labels)
         is_from_fork = pull.head.repo is None or pull.head.repo.full_name != repository
         comments: tuple[ReviewComment, ...] = ()
@@ -543,7 +546,7 @@ class GitHubEvents:
             # Without the label when somebody has taken it away since.
             before=tuple(name for name in labels if name != label.name),
             after=labels,
-            branch=issue.head.ref if isinstance(issue, _Pull) else None,
+            branch=issue.head.ref if isinstance(issue, Pull) else None,
             is_from_fork=_fork(issue),
         )
 
@@ -594,7 +597,7 @@ def _closed(
 
 
 def _fork(issue: _Issue) -> bool:
-    return isinstance(issue, _Pull) and (
+    return isinstance(issue, Pull) and (
         not issue.head.repo or issue.head.repo.full_name != issue.base.repo.full_name
     )
 
@@ -617,7 +620,7 @@ def _commented(
         actor_is_trusted=True,
         author_ref=f"github:{name_of(issue.user)}",
         author_is_trusted=trusted,
-        branch=issue.head.ref if isinstance(issue, _Pull) else None,
+        branch=issue.head.ref if isinstance(issue, Pull) else None,
         is_from_fork=_fork(issue),
         occurred_at=comment.created_at,
         payload=issue.content,
@@ -627,7 +630,7 @@ def _commented(
     )
 
 
-async def _failures(api: "GitHubApi", repository: str, sha: str) -> list[_CheckRun]:
+async def check_runs(api: "GitHubApi", repository: str, sha: str) -> list[_CheckRun]:
     runs: list[_CheckRun] = []
     while True:
         page = await api.request(
@@ -637,15 +640,18 @@ async def _failures(api: "GitHubApi", repository: str, sha: str) -> list[_CheckR
             _CheckRuns,
             params={"page": len(runs) // 100 + 1, "per_page": 100},
         )
-        if (
-            not page
-            or not page.check_runs
-            or any(run.status != "completed" for run in page.check_runs)
-        ):
-            return []
+        if not page or (not page.check_runs and page.total_count > len(runs)):
+            raise MandorError(ErrorCode.RESOURCE_PROVIDER_UNAVAILABLE, "cannot read all checks")
         runs.extend(page.check_runs)
         if len(runs) >= page.total_count:
-            return [run for run in runs if run.conclusion not in ("success", "neutral", "skipped")]
+            return runs
+
+
+async def _failures(api: "GitHubApi", repository: str, sha: str) -> list[_CheckRun]:
+    runs = await check_runs(api, repository, sha)
+    if any(run.status != "completed" for run in runs):
+        return []
+    return [run for run in runs if run.conclusion not in ("success", "neutral", "skipped")]
 
 
 async def _summary(api: "GitHubApi", repository: str, failed: list[_CheckRun]) -> str:

@@ -41,6 +41,7 @@ def test_example_is_valid_and_shown(initialized: Path) -> None:
         "fix-ci: prompt fix-ci, role developer\n"
         "implement: prompt implement, role developer\n"
         "issue-to-pr: prompt issue, role developer\n"
+        "resolve-conflict: prompt resolve-conflict, role developer\n"
         "review-pr: prompt review-pr, role developer\n"
         "revise-pr: prompt review, role developer\n"
     )

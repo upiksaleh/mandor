@@ -1,5 +1,6 @@
 import asyncio
 from asyncio import Event
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from structlog.typing import FilteringBoundLogger
@@ -19,7 +20,7 @@ _TIDY_SECONDS = 5 * 60
 
 
 class Worker:
-    """Runs queued operations one at a time, and starts new ones for events meanwhile.
+    """Runs queued operations up to the configured limits, and starts new ones for events meanwhile.
 
     Only one worker may exist per database.
     """
@@ -34,8 +35,14 @@ class Worker:
         *,
         tidy: Callable[[], Awaitable[Sequence[Tidied]]] | None = None,
         status: Callable[[], Awaitable[None]] | None = None,
+        queues: Mapping[str, Callable[[], Awaitable[None]]] | None = None,
+        parallel: int = 1,
+        per_agent: Mapping[str, int] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
     ) -> None:
+        self._queues = queues or {}
+        self._parallel = parallel
+        self._per_agent = per_agent or {}
         self._leases = leases
         self._dispatch = dispatch
         self._runner = runner
@@ -51,11 +58,25 @@ class Worker:
         await self._recover()
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._dispatch_events(stop))
-            tasks.create_task(self._run_operations(stop))
             tasks.create_task(self._tidy_worktrees(stop))
             if self._status:
                 tasks.create_task(self._send_status(stop))
+            for ref, advance in self._queues.items():
+                tasks.create_task(self._merge_queue(ref, advance, stop))
+            await self._run_operations(stop, tasks)
         self._log.info("worker_stopped")
+
+    async def _merge_queue(
+        self, ref: str, advance: Callable[[], Awaitable[None]], stop: Event
+    ) -> None:
+        while not stop.is_set():
+            try:
+                await advance()
+            except MandorError as error:
+                self._log.warning(
+                    "merge_waits", repository=ref, error=error.code, reason=error.message
+                )
+            await _is_set_within(stop, 30)
 
     async def _send_status(self, stop: Event) -> None:
         while self._status and not stop.is_set():
@@ -100,13 +121,25 @@ class Worker:
                     reported[found.name] = found.kept_because
             await _is_set_within(stop, _TIDY_SECONDS)
 
-    async def _run_operations(self, stop: Event) -> None:
+    async def _run_operations(self, stop: Event, tasks: asyncio.TaskGroup) -> None:
+        # A cancelled operation can still have a live process until the next heartbeat.
+        active: dict[asyncio.Task[None], Claim] = {}
         while not stop.is_set():
-            claim = await self._leases.claim()
-            if claim is None:
-                await _is_set_within(stop, _IDLE_SECONDS)
+            active = {task: work for task, work in active.items() if not task.done()}
+            if len(active) < self._parallel:
+                counts = Counter(work.operation.agent for work in active.values())
+                busy = [name for name, limit in self._per_agent.items() if counts[name] >= limit]
+                items = [item for work in active.values() if (item := work.operation.work_item_id)]
+                claim = await self._leases.claim(busy, items)
+                if claim:
+                    active[tasks.create_task(self._run(claim, stop))] = claim
+                    continue
+            if active:
+                await asyncio.wait(
+                    active, timeout=_IDLE_SECONDS, return_when=asyncio.FIRST_COMPLETED
+                )
             else:
-                await self._run(claim, stop)
+                await _is_set_within(stop, _IDLE_SECONDS)
 
     async def _recover(self) -> None:
         """End what an earlier worker left behind. It is dead, or this one would not be here."""

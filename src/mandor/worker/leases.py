@@ -72,12 +72,14 @@ class OperationLeases:
         self._runner = runner
         self._rules = rules
 
-    async def claim(self) -> Claim | None:
+    async def claim(
+        self, busy_agents: Sequence[str] = (), busy_items: Sequence[str] = ()
+    ) -> Claim | None:
         """Take the oldest queued operation, if there is one. Approvals that expired end first."""
         async with self._unit_of_work() as uow:
             for approval in await uow.approvals.pending(expired_at=self._clock.now()):
                 await expire(uow, approval, self._clock, self._ids, self._requester)
-            operation = await uow.operations.oldest_queued()
+            operation = await uow.operations.oldest_queued(busy_agents, busy_items)
             if operation is None:
                 await uow.commit()
                 return None

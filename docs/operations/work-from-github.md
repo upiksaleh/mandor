@@ -123,6 +123,7 @@ ignored commands.
 | `/mandor retry` | Resume a failed operation. An expired approval requires a new decision |
 | `/mandor run issue-to-pr` | Start the named workflow with input from this work item |
 | `/mandor review` or `/mandor review security` | Start `review-pr` with its default profiles or one named profile |
+| `/mandor merge` | Add this pull request to its [merge queue](merge-queue.md) |
 
 ## Read the review and check the fix
 

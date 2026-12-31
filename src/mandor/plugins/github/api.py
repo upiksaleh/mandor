@@ -339,7 +339,9 @@ def _retry(error: GitHubException, attempt: int) -> RetryOption:
         limit = len(_PAUSES)
     elif isinstance(cause, httpx2.HTTPStatusError | RequestFailed):
         limit = int(cause.response.status_code >= 500)
-    if attempt >= limit or (cause.request.method == "POST" and not _asks_for_token(cause.request)):
+    if attempt >= limit or (
+        cause.request.method in ("POST", "PUT") and not _asks_for_token(cause.request)
+    ):
         return RetryOption(False)
     return RetryOption(True, timedelta(seconds=_PAUSES[attempt]))
 

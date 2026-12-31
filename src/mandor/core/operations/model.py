@@ -201,7 +201,9 @@ class OperationRepository(Protocol):
         """Return the newest operations first, of all projects when none are named."""
         ...
 
-    async def oldest_queued(self) -> Operation | None:
+    async def oldest_queued(
+        self, busy_agents: Sequence[str], busy_items: Sequence[str]
+    ) -> Operation | None:
         """Return the next to run. Others of the same work item have to end first."""
         ...
 

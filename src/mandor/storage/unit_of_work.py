@@ -12,6 +12,7 @@ from mandor.storage.events import (
     SqlReadingRepository,
     SqlWorkItemRepository,
 )
+from mandor.storage.merging import SqlMergeRepository
 from mandor.storage.operations import (
     SqlIdempotencyKeys,
     SqlOperationRepository,
@@ -33,6 +34,7 @@ class SqlUnitOfWork:
         self.audit = SqlAuditLog(self._session)
         self.events = SqlEventRepository(self._session)
         self.idempotency = SqlIdempotencyKeys(self._session)
+        self.merges = SqlMergeRepository(self._session)
         self.operations = SqlOperationRepository(self._session)
         self.projects = SqlProjectRepository(self._session)
         self.readings = SqlReadingRepository(self._session)

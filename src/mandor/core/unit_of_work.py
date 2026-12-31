@@ -7,6 +7,7 @@ from mandor.core.agents.model import AgentRepository
 from mandor.core.approvals.model import ApprovalRepository
 from mandor.core.audit import AuditLog
 from mandor.core.events.model import EventRepository, ReadingRepository, WorkItemRepository
+from mandor.core.merging.model import MergeRepository
 from mandor.core.operations.model import (
     IdempotencyKeys,
     OperationRepository,
@@ -39,6 +40,9 @@ class UnitOfWork(Protocol):
 
     @property
     def idempotency(self) -> IdempotencyKeys: ...
+
+    @property
+    def merges(self) -> MergeRepository: ...
 
     @property
     def operations(self) -> OperationRepository: ...

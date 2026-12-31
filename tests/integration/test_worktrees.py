@@ -28,7 +28,7 @@ from mandor.core.operations.model import OperationFailure
 from mandor.core.worktrees.model import StoredWorktree
 from mandor.core.worktrees.service import Tidied
 from mandor.plugins.local_runner.runner import LocalRunner
-from mandor.sdk import ErrorCode, IncomingEvent, WorkItemContent
+from mandor.sdk import ErrorCode, IncomingEvent, MandorError, WorkItemContent
 from mandor.storage.database import open_engine
 from mandor.storage.schema import migrate
 from mandor.storage.unit_of_work import SqlUnitOfWork
@@ -624,3 +624,43 @@ def test_letters_of_a_name_make_no_difference(site: Site) -> None:
         return [item and item.title for item in found]
 
     assert site.read(refer) == ["Export fails", "Export fails", None]
+
+
+def test_three_issues_run_together_and_a_failure_releases_only_its_worktree(site: Site):
+    site.config_file.write_text(CONFIG + "worker: {parallel: 3}\n")
+    first, second, other, last = site.report(
+        LABELED,
+        LABELED,
+        replace(LABELED, external_ref="owner/app#2"),
+        replace(LABELED, external_ref="owner/app#3"),
+    )
+    running = set()
+    ready = asyncio.Event()
+    released = asyncio.Event()
+    stop = asyncio.Event()
+
+    async def run(job, on_run, on_start, halt):
+        if job.operation_id == second:
+            assert running == {other, last}
+            released.set()
+            stop.set()
+            return
+        running.add(job.operation_id)
+        if len(running) == 3:
+            ready.set()
+        if job.operation_id == first:
+            await ready.wait()
+            running.remove(first)
+            raise MandorError(ErrorCode.RUNNER_EXECUTION_FAILED, "the first agent failed")
+        await released.wait()
+
+    async def work():
+        async with Container(site.config_file).worker() as worker:
+            site.monkeypatch.setattr(worker._engines["builtin"], "run", run)
+            async with asyncio.timeout(15):
+                await worker.run(stop)
+
+    asyncio.run(work())
+    assert "state: failed" in site.run("operation", "status", first)
+    for op in (second, other, last):
+        assert "state: succeeded" in site.run("operation", "status", op)

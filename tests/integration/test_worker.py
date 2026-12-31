@@ -496,3 +496,69 @@ def test_failure_does_not_stop_the_worker(ready: Path) -> None:
     assert "error: RUNNER_EXECUTION_FAILED: repository app: " in status
     assert "worktree:" not in status
     assert _state(ready, second) == "failed"
+
+
+def test_parallel_worker_recovers_every_process(
+    ready: Path, spawn: Callable[[], subprocess.Popen[str]]
+) -> None:
+    ready.write_text(CONFIG + "worker: {parallel: 3}\n")
+    _agent(ready, WAIT)
+    operations = [_start(ready) for _ in range(4)]
+    worker = spawn()
+
+    def running() -> set[int]:
+        return {run.pid for run in _with_leases(ready, lambda leases: leases.held()) if run.pid}
+
+    _wait_for(lambda: len(running()) == 3)
+    pids = running()
+    listing = _run(ready, "operation", "list", "--state", "running")
+    assert {line.split()[0] for line in listing.splitlines()} == set(operations[:3])
+    _run(ready, "operation", "cancel", operations[0])
+    worker.kill()
+    worker.wait()
+    _agent(ready, WRITE_RESULT)
+    _work(ready)
+    assert not any(_is_running(pid) for pid in pids)
+    assert [_state(ready, op) for op in operations] == [
+        "cancelled",
+        "failed",
+        "failed",
+        "succeeded",
+    ]
+    for op in operations[1:3]:
+        _run(ready, "operation", "resume", op)
+    _work(ready)
+    assert all((_worktree(ready, op) / "result").exists() for op in operations[1:])
+
+
+def test_parallel_worker_skips_a_busy_agent(
+    ready: Path, spawn: Callable[[], subprocess.Popen[str]]
+) -> None:
+    _agent(ready, WAIT)
+    first, second = _start(ready), _start(ready)
+    ready.write_text(
+        CONFIG + "      codex: {role: developer}\nworker: {parallel: 3, per_agent: {claude: 1}}\n"
+    )
+    profiles = ready.parent / ".mandor" / "agent-profiles"
+    (profiles / "codex.yaml").write_text((profiles / "claude.yaml").read_text())
+    _run(ready, "agent", "register", "codex", "--client", "codex")
+    third = _run(
+        ready,
+        "workflow",
+        "run",
+        "implement",
+        "--project",
+        "example",
+        "--agent",
+        "codex",
+        "--input",
+        "task=x",
+    ).strip()
+    worker = spawn()
+    try:
+        for op in (first, third):
+            _wait_for((_worktree(ready, op) / "started").exists)
+        assert _state(ready, second) == "queued"
+    finally:
+        worker.terminate()
+        worker.wait(timeout=30)

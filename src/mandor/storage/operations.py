@@ -50,7 +50,9 @@ class SqlOperationRepository:
             query = query.where(OperationRow.state == state)
         return [_to_operation(row) for row in await self._session.scalars(query.limit(limit))]
 
-    async def oldest_queued(self) -> Operation | None:
+    async def oldest_queued(
+        self, busy_agents: Sequence[str], busy_items: Sequence[str]
+    ) -> Operation | None:
         # They share a worktree with whoever is at work, or waits for a decision about it.
         holding = (OperationState.RUNNING, OperationState.AWAITING_APPROVAL)
         held = select(OperationRow.work_item_id).where(
@@ -60,7 +62,12 @@ class SqlOperationRepository:
             select(OperationRow)
             .where(
                 OperationRow.state == OperationState.QUEUED,
-                or_(OperationRow.work_item_id.is_(None), OperationRow.work_item_id.not_in(held)),
+                OperationRow.agent.not_in(busy_agents),
+                or_(
+                    OperationRow.work_item_id.is_(None),
+                    OperationRow.work_item_id.not_in(held)
+                    & OperationRow.work_item_id.not_in(busy_items),
+                ),
             )
             .order_by(OperationRow.created_at, OperationRow.operation_id)
             .limit(1)

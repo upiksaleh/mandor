@@ -1,4 +1,4 @@
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -7,6 +7,7 @@ from pydantic import (
     JsonValue,
     ValidationError,
     field_validator,
+    model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import make_url
@@ -65,6 +66,37 @@ class Settings(BaseSettings):
     defaults: DefaultsSettings = DefaultsSettings()
 
 
+Concurrency = Annotated[int, Field(strict=True, gt=0)]
+
+
+class WorkerSettings(Section):
+    parallel: Concurrency = 1
+    per_agent: dict[Text, Concurrency] = {}
+
+
+Names = Annotated[tuple[Text, ...], Field(min_length=1)]
+
+
+class EnterWhen(Section):
+    approved_by: Concurrency | Names | None = None
+    label: Text | None = None
+    paths: Names | None = None
+
+    @model_validator(mode="after")
+    def require_condition(self) -> Self:
+        if not (self.approved_by or self.label or self.paths):
+            raise ValueError("a merge condition cannot be empty")
+        return self
+
+
+class MergeSettings(Section):
+    method: Literal["squash", "merge", "rebase"]
+    checks: Literal["all"] | tuple[Text, ...]
+    enter_when: tuple[EnterWhen, ...]
+    on_conflict: Text | None = None
+    on_failure: Text | None = None
+
+
 class RepositoryEntry(Section):
     provider: Text
     external_ref: Text
@@ -72,6 +104,7 @@ class RepositoryEntry(Section):
     default_branch: Text
     working_directory: Text
     setup: tuple[Text, ...] = ()
+    merge: MergeSettings | None = None
 
 
 class AgentEntry(Section):
@@ -131,6 +164,7 @@ class Declarations(Section):
 
     version: Literal[1]
     plugins: PluginsEntry = PluginsEntry()
+    worker: WorkerSettings = WorkerSettings()
     runner: RunnerEntry = RunnerEntry()
     projects: dict[Text, ProjectEntry] = {}
     resources: ResourcesEntry = ResourcesEntry()

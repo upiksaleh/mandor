@@ -4,7 +4,7 @@ import os
 import signal
 import subprocess
 import tempfile
-from asyncio import Event, create_task, timeout
+from asyncio import Event, Lock, create_task, timeout, to_thread
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
@@ -230,6 +230,7 @@ class LocalRunner:
         self._environment = environment
         self._grace_seconds = grace_seconds
         self._fetch_seconds = fetch_seconds
+        self._preparing: dict[str, Lock] = {}
         self._user = AgentUser(run_as, environment) if run_as else None
         self._base = self._user.home / "mandor" if self._user else data_path
         self._worktrees = self._base / "worktrees"
@@ -243,6 +244,27 @@ class LocalRunner:
             return None
         return str(path)
 
+    async def _clone_lock(self, repository: RepositorySpec) -> Lock:
+        key = await to_thread(os.path.realpath, repository.working_directory)
+        return self._preparing.setdefault(key, Lock())
+
+    async def merge_tree(
+        self, repository: RepositorySpec, branch: str, head: str, base: str
+    ) -> str | None:
+        git = GitClone(repository, self._environment, self._fetch_seconds, Event())
+        async with await self._clone_lock(repository):
+            if (
+                await git.newest_commit(branch) != head
+                or await git.newest_commit(repository.default_branch) != base
+            ):
+                raise failed("the pull request or its base changed during the trial merge")
+            code, output, _ = await git.run("merge-tree", "--write-tree", head, base)
+            if code == 1:
+                return None
+            if code or not output.strip():
+                raise failed("git merge-tree could not compute the trial merge")
+            return output.strip()
+
     async def prepare(
         self,
         place: WorktreePlace,
@@ -254,11 +276,12 @@ class LocalRunner:
         at, start = self._locate(place), branch or repository.default_branch
         git = self._open_git(repository, self._fetch_seconds, halt)
         try:
-            if saved and await git.has_worktree(at):
-                return Prepared(place=place, commit=await git.move_worktree(at, start, saved))
-            if self._user is None:
-                at.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            git_name, commit = await git.add_worktree(at, place.branch, start)
+            async with await self._clone_lock(repository):
+                if saved and await git.has_worktree(at):
+                    return Prepared(place=place, commit=await git.move_worktree(at, start, saved))
+                if self._user is None:
+                    at.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                git_name, commit = await git.add_worktree(at, place.branch, start)
         except OSError as error:
             raise failed(f"cannot create the worktree {at.path}: {error.strerror}") from error
         return Prepared(place=replace(place, git_name=git_name), commit=commit)

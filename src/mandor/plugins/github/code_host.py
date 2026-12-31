@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from pydantic import AwareDatetime, BaseModel, RootModel
 
 from mandor.plugins.github.identities import Identities
+from mandor.plugins.github.merging import Merged, Numbers, branch_sha, facts
 from mandor.plugins.github.reviews import Reviews, User, comments_of
 from mandor.plugins.github.settings import ActAs, no_actor, read_settings
 from mandor.sdk import (
@@ -23,6 +24,7 @@ from mandor.sdk import (
     NewPullRequest,
     NewReview,
     PluginContext,
+    PullFacts,
     Review,
     ReviewRequest,
     ReviewSubmission,
@@ -102,6 +104,69 @@ class GitHubCodeHost:
         self._settings = settings
         self._identities = Identities(context, settings)
         self._act_as = settings.act_as if settings else ActAs()
+
+    async def open_pulls(self, repository: str, base: str) -> tuple[int, ...]:
+        api = await self._identities.sign_in("bot", _FOR_REVIEWS)
+        return tuple(
+            [
+                pr.number
+                async for pr in api.entries(
+                    repository,
+                    "/pulls",
+                    Numbers,
+                    state="open",
+                    base=base,
+                    sort="created",
+                    direction="asc",
+                )
+            ]
+        )
+
+    async def pull_facts(
+        self, repository: str, number: int, *, files: bool, labels: bool
+    ) -> PullFacts:
+        api = await self._identities.sign_in(
+            "bot", {"pull_requests": "read", "contents": "read", "checks": "read", "issues": "read"}
+        )
+        bots = (
+            tuple(
+                [
+                    (name, await (await self._identities.sign_in(name)).login())
+                    for name in self._settings.bots
+                ]
+            )
+            if self._settings
+            else ()
+        )
+        return await facts(api, repository, number, files=files, labels=labels, bots=bots)
+
+    async def update_branch(self, repository: str, number: int, head: str) -> None:
+        api = await self._identities.sign_in("bot", {"contents": "write", "pull_requests": "write"})
+        response = await api.request(
+            repository,
+            "PUT",
+            f"/pulls/{number}/update-branch",
+            _Response,
+            {"expected_head_sha": head},
+        )
+        if response is None:
+            raise no_actor(f"cannot update {repository}#{number}")
+
+    async def merge(self, repository: str, pull: PullFacts, method: str) -> bool:
+        api = await self._identities.sign_in("bot", _FOR_PUSHES)
+        if await branch_sha(api, repository, pull.target) != pull.base:
+            return False
+        number = pull.number
+        body = {
+            "sha": pull.head,
+            "merge_method": method,
+            "commit_title": pull.title,
+            "commit_message": "",
+        }
+        result = await api.request(repository, "PUT", f"/pulls/{number}/merge", Merged, body)
+        if result is None:
+            raise no_actor(f"cannot merge {repository}#{number}")
+        return result.merged
 
     async def check(self, repositories: tuple[str, ...] = ()) -> tuple[CheckResult, ...]:
         """Report everybody but the bot, which looks after the labels as well."""

@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Protocol
 
 from mandor.sdk.check import CheckResult
+from mandor.sdk.merging import PullFacts
 from mandor.sdk.runner import GitAccess
 
 
@@ -168,3 +169,13 @@ class CodeHost(Protocol):
     async def git_access(self, repository_ref: str, identity: str | None) -> GitAccess | None:
         """Return what git needs to commit and push. `None` leaves it to the user running mandor."""
         ...
+
+    async def open_pulls(self, repository: str, base: str) -> tuple[int, ...]: ...
+
+    async def pull_facts(
+        self, repository: str, number: int, *, files: bool, labels: bool
+    ) -> PullFacts: ...
+
+    async def update_branch(self, repository: str, number: int, head: str) -> None: ...
+
+    async def merge(self, repository: str, pull: PullFacts, method: str) -> bool: ...

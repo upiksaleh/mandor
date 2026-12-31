@@ -14,8 +14,10 @@ from mandor.config.models import (
     ProjectEntry,
     ResourceEntry,
     Settings,
+    WorkerSettings,
     problems_of,
 )
+from mandor.core.merging.model import Condition, Queue
 from mandor.core.projects.model import Membership, ProjectDeclaration
 from mandor.core.worktrees.model import WorktreeRules
 from mandor.sdk.errors import ErrorCode, MandorError
@@ -27,6 +29,8 @@ from mandor.sdk.yaml_mapping import parse_mapping
 class LoadedConfig:
     path: Path
     settings: Settings
+    queues: tuple[Queue, ...]
+    worker: WorkerSettings
     database_path: Path
     enabled_plugins: tuple[str, ...]
     """Those that run in addition to the built-in ones."""
@@ -89,6 +93,8 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     return LoadedConfig(
         path=path,
         settings=settings,
+        queues=_queues(declarations),
+        worker=declarations.worker,
         database_path=database_path,
         enabled_plugins=declarations.plugins.enabled,
         plugin_settings=declarations.plugins.settings,
@@ -157,3 +163,33 @@ def _project(name: str, entry: ProjectEntry, base: Path) -> ProjectDeclaration:
         operators=tuple(entry.operators),
         status_comments=entry.status_comments,
     )
+
+
+def _queues(declarations: Declarations) -> tuple[Queue, ...]:
+    queues: dict[str, Queue] = {}
+    for name, project in declarations.projects.items():
+        for key, repository in project.repositories.items():
+            if not (settings := repository.merge):
+                continue
+            ref = repository.external_ref.casefold()
+            if repository.provider != "github" or ref in queues:
+                raise MandorError(
+                    ErrorCode.CONFIG_INVALID,
+                    f"projects.{name}.repositories.{key}.merge needs a unique GitHub repository",
+                )
+            queues[ref] = Queue(
+                project=name,
+                repository=key,
+                ref=ref,
+                base=repository.default_branch,
+                operators=project.operators,
+                method=settings.method,
+                checks=settings.checks,
+                enter_when=tuple(
+                    Condition(rule.approved_by, rule.label, rule.paths or ())
+                    for rule in settings.enter_when
+                ),
+                on_conflict=settings.on_conflict,
+                on_failure=settings.on_failure,
+            )
+    return tuple(queues.values())

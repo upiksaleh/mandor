@@ -178,6 +178,12 @@ class Runner(Protocol):
         """
         ...
 
+    async def merge_tree(
+        self, repository: RepositorySpec, branch: str, head: str, base: str
+    ) -> str | None:
+        """Compute a trial merge without a checkout. Return None on conflict."""
+        ...
+
     async def prepare(
         self,
         place: WorktreePlace,
