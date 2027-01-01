@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, next]
+    # main only moves to a commit that has passed on next.
+    branches: [next]
   pull_request:
 
 permissions:
@@ -28,7 +29,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run pyright
-      - run: uv run pytest
+      - run: uv run pytest -n auto --dist worksteal
       - run: sh scripts/check-wheel.sh
 
   # Agents as a system user of their own, with the original sudo and with sudo-rs.

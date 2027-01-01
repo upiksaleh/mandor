@@ -19,7 +19,7 @@ uv lock --check
 uv run ruff format --check .
 uv run ruff check .
 uv run pyright
-uv run pytest
+uv run pytest -n auto --dist worksteal
 sh scripts/check-wheel.sh
 sh scripts/check-run-as.sh
 ```
