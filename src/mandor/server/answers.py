@@ -121,6 +121,12 @@ class OperationAnswer(Answer):
         )
 
 
+class StartAnswer(Answer):
+    operation_id: str
+    state: OperationState
+    approval_id: str | None
+
+
 class OperationsAnswer(Answer):
     operations: tuple[OperationAnswer, ...]
 

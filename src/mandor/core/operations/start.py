@@ -19,7 +19,7 @@ from mandor.core.operations.model import (
     transition,
 )
 from mandor.core.projects.model import Project
-from mandor.core.projects.resolution import Target, TargetRequest, resolve_target
+from mandor.core.projects.resolution import Target, TargetRequest, resolve_project, resolve_target
 from mandor.core.resources.model import LifecycleState, ManagedResource
 from mandor.core.resources.prompts import resource_context
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
@@ -85,6 +85,9 @@ class OperationStart:
     async def _start(
         self, command: StartOperation, definitions: Definitions, uow: UnitOfWork, caller: Caller
     ) -> Operation:
+        if caller.agent is not None:
+            # Recheck the caller's permissions even when returning an earlier operation.
+            command = await _remote_request(uow, caller, command)
         earlier = await uow.idempotency.find(command.idempotency_key)
         if earlier is not None:
             operation = await uow.operations.find(earlier.operation_id)
@@ -92,7 +95,7 @@ class OperationStart:
                 raise MandorError(
                     ErrorCode.IDEMPOTENCY_CONFLICT,
                     "this idempotency key was already used for a different request",
-                    details={"operation": earlier.operation_id},
+                    details={} if caller.agent else {"operation": earlier.operation_id},
                 )
             return operation
 
@@ -201,8 +204,12 @@ class OperationStart:
         if command.outsider and not reason:
             place = target.repository.spec.external_ref
             reason = f"{command.outsider} wrote this, and has no say in {place}"
-        waits = rule.approval is ApprovalMode.BEFORE_RUN or (
-            rule.approval is ApprovalMode.UNTRUSTED and reason is not None
+        if caller.remote_account:
+            reason = f"remote MCP request by {caller.requester}"
+        waits = (
+            caller.remote_account is not None
+            or rule.approval is ApprovalMode.BEFORE_RUN
+            or (rule.approval is ApprovalMode.UNTRUSTED and reason is not None)
         )
         last = OperationState.AWAITING_APPROVAL if waits else OperationState.QUEUED
         for state in (OperationState.AUTHORIZED, OperationState.PLANNED, last):
@@ -267,6 +274,32 @@ class OperationStart:
                 )
             )
             await uow.commit()
+
+
+async def _remote_request(
+    uow: UnitOfWork, caller: Caller, command: StartOperation
+) -> StartOperation:
+    """Resolve the requester's project separately from the workflow's executing agent."""
+    if not caller.remote_account or not caller.agent:
+        raise MandorError(ErrorCode.PROJECT_ACCESS_DENIED, "local agents cannot start workflows")
+    requester = await uow.agents.find(caller.agent)
+    if requester is None:
+        raise MandorError(ErrorCode.PROJECT_ACCESS_DENIED, "the requesting agent is not registered")
+    project = resolve_project(
+        command.project, requester, {p.name: p for p in await uow.projects.list()}
+    )
+    if not project.allows_mcp_workflow(caller.agent, command.workflow):
+        raise MandorError(
+            ErrorCode.PROJECT_ACCESS_DENIED, "this agent cannot request that workflow here"
+        )
+    key = json.dumps([caller.remote_account, caller.agent, command.idempotency_key])
+    return StartOperation(
+        workflow=command.workflow,
+        inputs=command.inputs,
+        project=project.name,
+        repository=command.repository,
+        idempotency_key="mcp:" + digest(key.encode()),
+    )
 
 
 def render_prompt(

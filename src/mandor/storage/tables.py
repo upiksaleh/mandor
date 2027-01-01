@@ -392,6 +392,7 @@ class ProjectMembershipRow(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.project_id"), primary_key=True)
     agent: Mapped[str] = mapped_column(primary_key=True)
     role: Mapped[str]
+    mcp_workflows: Mapped[list[str]] = mapped_column(JSON, server_default="[]")
 
 
 class MergeEntryRow(Base):

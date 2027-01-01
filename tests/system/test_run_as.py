@@ -434,13 +434,21 @@ def test_doctor_looks_through_the_eyes_of_the_other_user(site: Installation) -> 
     assert "fail  approvals: agent can read " in output
 
 
-def test_doctor_finds_a_key_that_agents_can_read(site: Installation) -> None:
+@pytest.mark.parametrize("source", ["github", "remote_mcp"])
+def test_doctor_finds_a_key_that_agents_can_read(site: Installation, source: str) -> None:
     key = site.folder / "keys" / "app.pem"
     key.parent.mkdir()
     key.write_text("no key, so that nobody is asked about it")
     settings = "{client_id: Iv23liExample, credential_ref: 'file://keys/app.pem'}"
     with (site.folder / "mandor.yaml").open("a") as config:
-        config.write(f"plugins: {{settings: {{github: {settings}}}}}\n")
+        if source == "github":
+            config.write(f"plugins: {{settings: {{github: {settings}}}}}\n")
+        else:
+            config.write(
+                "server:\n  remote_mcp:\n    base_url: https://mcp.example.org\n"
+                "    client_id: test-client\n    credential_ref: file://keys/app.pem\n"
+                "    accounts: {123: claude}\n"
+            )
     _open_to_others(key.parent)
     key.chmod(0o644)
     assert (

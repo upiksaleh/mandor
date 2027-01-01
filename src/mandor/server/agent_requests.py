@@ -6,6 +6,7 @@ from structlog.typing import FilteringBoundLogger
 from mandor.app import Application
 from mandor.core.agents.model import AgentManifest
 from mandor.core.caller import Caller
+from mandor.core.operations.start import StartOperation
 from mandor.sdk.errors import MandorError
 from mandor.server.answers import (
     AgentAnswer,
@@ -14,14 +15,12 @@ from mandor.server.answers import (
     ProjectAnswer,
     PromptAnswer,
     ResultAnswer,
+    StartAnswer,
 )
 
 
 class AgentRequests:
-    """Everything an agent can ask for, whichever way it asks. Each request is logged once.
-
-    Apart from what an agent says about itself, it changes nothing.
-    """
+    """Requests from local and remote agents. Each is logged once."""
 
     def __init__(
         self,
@@ -41,6 +40,16 @@ class AgentRequests:
     async def project_context(self, caller: Caller, project: str | None) -> ProjectAnswer:
         with self._logged("project_context", caller) as agent:
             return ProjectAnswer.of(await self._application.projects.context(agent, project))
+
+    async def start(self, caller: Caller, command: StartOperation) -> StartAnswer:
+        with self._logged("operation_start", caller):
+            started = await self._application.operation_start.start(command, caller)
+            found = await self._application.operations.overview(started.operation_id, caller)
+            return StartAnswer(
+                operation_id=started.operation_id,
+                state=found.operation.state,
+                approval_id=found.approval and found.approval.approval_id,
+            )
 
     async def operations(self, caller: Caller) -> OperationsAnswer:
         with self._logged("operations", caller):

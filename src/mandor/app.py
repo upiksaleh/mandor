@@ -224,11 +224,18 @@ class Container:
         # Imported here, because this alone takes longer than most commands.
         from mandor.server.http import HttpServer, create_app, listen
         from mandor.server.poller import Poller
+        from mandor.server.remote import RemoteMCP
 
         async with self._database() as (config, found, unit_of_work):
             log = open_log()
             await _check_sources(config, found, log)
             application = self._application(config, unit_of_work, found)
+            remote = None
+            if access := config.remote_mcp:
+                secret = await asyncio.to_thread(
+                    _plugin_context(config).secret, access.credential_ref
+                )
+                remote = RemoteMCP(str(access.base_url).rstrip("/"), access.client_id, secret)
             app = create_app(
                 application,
                 found.event_sources,
@@ -236,6 +243,7 @@ class Container:
                 log,
                 parse_manifest,
                 MANIFEST_SCHEMA,
+                remote,
             )
             polling = EventPolling(unit_of_work, application.events, self.clock, self.ids)
             poller = Poller(polling, found.event_sources, log)
@@ -259,7 +267,7 @@ class Container:
         return Application(
             merges=merges,
             actions=actions,
-            agents=AgentService(*parts),
+            agents=AgentService(*parts, remote_accounts=partial(_remote_accounts, config)),
             approvals=approvals,
             events=EventService(
                 unit_of_work,
@@ -347,15 +355,34 @@ class Container:
             await engine.dispose()
 
 
-def _extensions(config: LoadedConfig) -> Extensions:
-    context = PluginContext(
+async def _remote_accounts(config: LoadedConfig) -> Mapping[str, str]:
+    previous = config.remote_mcp
+    current = (await asyncio.to_thread(load_config, config.path)).remote_mcp
+    if (
+        not previous
+        or not current
+        or previous.base_url != current.base_url
+        or previous.client_id != current.client_id
+        or previous.credential_ref != current.credential_ref
+    ):
+        return {}
+    return current.accounts
+
+
+def _plugin_context(config: LoadedConfig) -> PluginContext:
+    return PluginContext(
         data_path=config.data_path,
         config_path=config.path,
         environment=os.environ,
         run_as=config.run_as,
         worktrees_path=config.worktrees_path,
     )
-    return extensions(load_plugins(config.enabled_plugins), context, config.plugin_settings)
+
+
+def _extensions(config: LoadedConfig) -> Extensions:
+    return extensions(
+        load_plugins(config.enabled_plugins), _plugin_context(config), config.plugin_settings
+    )
 
 
 def _event_types(found: Extensions) -> dict[str, EventType]:

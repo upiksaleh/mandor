@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from functools import wraps
 from typing import Annotated, Any
 
-import fastmcp
 from fastapi import FastAPI
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_request
@@ -13,6 +12,7 @@ from fastmcp.tools.base import ToolResult
 from pydantic import Field, WithJsonSchema
 
 from mandor.core.caller import Caller
+from mandor.core.operations.start import StartOperation
 from mandor.sdk.errors import MandorError
 from mandor.server.agent_requests import AgentRequests
 from mandor.server.answers import (
@@ -21,6 +21,7 @@ from mandor.server.answers import (
     ProjectAnswer,
     PromptAnswer,
     ResultAnswer,
+    StartAnswer,
 )
 from mandor.server.api import caller_of
 from mandor.server.errors import describe
@@ -53,9 +54,6 @@ OperationId = Annotated[str, Field(description="ID of an operation, such as op_k
 
 def add_tools(app: FastAPI, requests: AgentRequests, manifest_schema: Mapping[str, Any]) -> FastMCP:
     """Serve the tools at /mcp."""
-    # Offers to report changes of the tools. They never change, but every client would keep a
-    # connection open for it, and the server would wait for those each time it stops.
-    fastmcp.settings.enable_subscriptions_listen = False
     mcp = app.mcp(instructions=_INSTRUCTIONS)
     # Only shown to the client. The manifest is checked like any other, with the same errors.
     manifest_type = WithJsonSchema(dict(manifest_schema))
@@ -69,6 +67,31 @@ def add_tools(app: FastAPI, requests: AgentRequests, manifest_schema: Mapping[st
         into `environment`.
         """
         return await requests.bootstrap(_caller(), json.dumps(manifest).encode())
+
+    add_project_tools(mcp, requests)
+
+    @mcp.tool(annotations=_READS)
+    @_answers_errors
+    async def mandor_prompt_context(operation_id: OperationId) -> PromptAnswer:
+        """Show the whole prompt an operation was started with."""
+        return await requests.prompt(_caller(), operation_id)
+
+    @mcp.tool(annotations=_READS)
+    @_answers_errors
+    async def mandor_operation_result(operation_id: OperationId) -> ResultAnswer:
+        """Show what an operation left behind.
+
+        That is its worktree, branch, and uncommitted files, the end of the output of the agent,
+        and what the steps of the workflow answered. The state `succeeded` only means that the
+        agent ended without an error, not that the work is right.
+        """
+        return await requests.result(_caller(), operation_id)
+
+    return mcp
+
+
+def add_project_tools(mcp: FastMCP, requests: AgentRequests) -> None:
+    """Queries shared by local and remote clients."""
 
     @mcp.tool(annotations=_READS)
     @_answers_errors
@@ -95,24 +118,34 @@ def add_tools(app: FastAPI, requests: AgentRequests, manifest_schema: Mapping[st
             return await requests.operations(_caller())
         return OperationsAnswer(operations=(await requests.operation(_caller(), operation_id),))
 
-    @mcp.tool(annotations=_READS)
-    @_answers_errors
-    async def mandor_prompt_context(operation_id: OperationId) -> PromptAnswer:
-        """Show the whole prompt an operation was started with."""
-        return await requests.prompt(_caller(), operation_id)
 
-    @mcp.tool(annotations=_READS)
-    @_answers_errors
-    async def mandor_operation_result(operation_id: OperationId) -> ResultAnswer:
-        """Show what an operation left behind.
+def add_remote_tools(mcp: FastMCP, requests: AgentRequests) -> None:
+    add_project_tools(mcp, requests)
 
-        That is its worktree, branch, and uncommitted files, the end of the output of the agent,
-        and what the steps of the workflow answered. The state `succeeded` only means that the
-        agent ended without an error, not that the work is right.
+    @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})
+    @_answers_errors
+    async def mandor_operation_start(
+        workflow: str,
+        inputs: dict[str, str],
+        idempotency_key: Annotated[str, Field(min_length=1)],
+        project: str | None = None,
+        repository: str | None = None,
+    ) -> StartAnswer:
+        """Request an allowed workflow. Every new request waits for the operator's approval.
+
+        Give inputs as text. Use a fresh idempotency_key for each new job and reuse it only
+        to retry the same request. Omit project to use your default. Never send credentials.
         """
-        return await requests.result(_caller(), operation_id)
-
-    return mcp
+        return await requests.start(
+            _caller(),
+            StartOperation(
+                workflow=workflow,
+                inputs=inputs,
+                idempotency_key=idempotency_key,
+                project=project,
+                repository=repository,
+            ),
+        )
 
 
 def _answers_errors[**P, R](

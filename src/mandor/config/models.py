@@ -4,6 +4,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     JsonValue,
     ValidationError,
     field_validator,
@@ -21,6 +22,33 @@ Text = Annotated[str, Field(min_length=1)]
 
 class Section(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class RemoteMCPSettings(Section):
+    base_url: HttpUrl
+    client_id: Text
+    credential_ref: Annotated[str, Field(pattern=r"^(env|file)://.+$")]
+    accounts: dict[
+        Annotated[str, Field(coerce_numbers_to_str=True, pattern=r"^[1-9][0-9]*$")], Text
+    ]
+
+    @field_validator("base_url")
+    @classmethod
+    def _public_origin(cls, value: HttpUrl) -> HttpUrl:
+        if (
+            value.scheme != "https"
+            or value.username is not None
+            or value.password is not None
+            or value.path != "/"
+            or value.query is not None
+            or value.fragment is not None
+        ):
+            raise ValueError("expected a public HTTPS origin such as https://mcp.example.com")
+        return value
+
+
+class ServerAccess(Section):
+    remote_mcp: RemoteMCPSettings | None = None
 
 
 class ServerSettings(Section):
@@ -110,6 +138,7 @@ class RepositoryEntry(Section):
 
 class AgentEntry(Section):
     role: Text
+    mcp_workflows: tuple[Text, ...] = ()
 
 
 class ProjectEntry(Section):
@@ -164,6 +193,7 @@ class Declarations(Section):
     """
 
     version: Literal[1]
+    server: ServerAccess = ServerAccess()
     plugins: PluginsEntry = PluginsEntry()
     worker: WorkerSettings = WorkerSettings()
     runner: RunnerEntry = RunnerEntry()

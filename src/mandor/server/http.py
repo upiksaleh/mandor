@@ -5,6 +5,7 @@ import socket
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import fastmcp
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -22,6 +23,7 @@ from mandor.server.gate import WEBHOOKS, TokenGate
 from mandor.server.library_log import libraries_log_to
 from mandor.server.mcp import add_tools
 from mandor.server.poller import Poller
+from mandor.server.remote import RemoteMCP, RemoteRoutes
 from mandor.version import VERSION
 
 BODY_LIMIT = 25 * 1024 * 1024
@@ -35,11 +37,24 @@ def create_app(
     log: FilteringBoundLogger,
     read_manifest: Callable[[bytes], AgentManifest],
     manifest_schema: Mapping[str, Any],
+    remote: RemoteMCP | None = None,
 ) -> FastAPI:
-    # What the server offers is not for everybody to read.
-    app = FastAPI(title="mandor", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TokenGate, agents=application.agents, ids=ids, log=log)
+    # Neither MCP server changes tools while running. A subscription would delay shutdown.
+    fastmcp.settings.enable_subscriptions_listen = False
     requests = AgentRequests(application, read_manifest, log)
+    external = remote.serve(requests, application.agents, ids) if remote else None
+    # What the server offers is not for everybody to read.
+    app = FastAPI(
+        title="mandor",
+        version=VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=external.lifespan if external else None,
+    )
+    app.add_middleware(TokenGate, agents=application.agents, ids=ids, log=log)
+    if external and remote:
+        app.add_middleware(RemoteRoutes, remote=external, origin=remote.origin)
     app.include_router(agent_api(requests))
     add_tools(app, requests, manifest_schema)
 

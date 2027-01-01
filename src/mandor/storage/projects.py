@@ -75,7 +75,11 @@ def _to_project(row: ProjectRow) -> Project:
             for binding in row.repositories
         ),
         memberships=tuple(
-            Membership(agent=membership.agent, role=membership.role)
+            Membership(
+                agent=membership.agent,
+                role=membership.role,
+                mcp_workflows=tuple(membership.mcp_workflows),
+            )
             for membership in row.memberships
         ),
     )

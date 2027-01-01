@@ -76,6 +76,17 @@ def test_agent_can_have_a_different_role_per_project(migrated: Path) -> None:
     }
 
 
+def test_migration_preserves_roles_without_granting_remote_access(
+    migrated: Path, migrate_down: Callable[[Path, str], None]
+) -> None:
+    _run(migrated, "project", "list")
+    migrate_down(load_config(migrated).database_path, "0024")
+    assert "0025" in _run(migrated, "db", "migrate")
+    [project], _ = _stored(migrated)
+    [member] = project.memberships
+    assert (member.agent, member.role, member.mcp_workflows) == ("claude-vps", "developer", ())
+
+
 def test_changed_role_replaces_the_old_one(migrated: Path) -> None:
     _run(migrated, "project", "list")
     migrated.write_text(migrated.read_text().replace("role: developer", "role: reviewer"))

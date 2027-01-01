@@ -202,7 +202,10 @@ def _check_runner(config: LoadedConfig, runner: Runner) -> Iterator[CheckResult]
             yield CheckResult(
                 "approvals", CheckStatus.OK, f"{config.run_as} cannot open the database"
             )
-        for file in _secret_files(config.plugin_settings, config.path.parent):
+        credentials: list[Any] = [config.plugin_settings]
+        if config.remote_mcp:
+            credentials.append(config.remote_mcp.credential_ref)
+        for file in _secret_files(credentials, config.path.parent):
             if runner.probe(("test", "-r", str(file)))[0] == 0:
                 yield CheckResult(
                     "credential",
@@ -217,7 +220,7 @@ def _check_runner(config: LoadedConfig, runner: Runner) -> Iterator[CheckResult]
 
 
 def _secret_files(settings: Any, folder: Path) -> Iterator[Path]:
-    """Find every file that settings of plugins name as a secret, whatever the key is."""
+    """Find every credential file, including references nested in plugin settings."""
     nested: list[Any] = []
     if isinstance(settings, dict):
         nested += cast(dict[str, Any], settings).values()

@@ -16,11 +16,13 @@ class _Forward(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         kind, _, trace = record.exc_info or (None, None, None)
         frames = traceback.extract_tb(trace)
+        # OAuth libraries can quote upstream responses, including credentials.
+        auth = record.name.startswith(("fastmcp.server.auth", "mcp.server.auth", "authlib"))
         self._log.log(
             record.levelno,
             "library_message",
             logger=record.name,
-            message=record.getMessage().strip(),
+            message="authentication warning" if auth else record.getMessage().strip(),
             error=kind.__name__ if kind else None,
             at=f"{frames[-1].filename}:{frames[-1].lineno}" if frames else None,
         )

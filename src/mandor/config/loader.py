@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
@@ -12,6 +12,7 @@ from sqlalchemy import make_url
 from mandor.config.models import (
     Declarations,
     ProjectEntry,
+    RemoteMCPSettings,
     ResourceEntry,
     Settings,
     WorkerSettings,
@@ -29,6 +30,7 @@ from mandor.sdk.yaml_mapping import parse_mapping
 class LoadedConfig:
     path: Path
     settings: Settings
+    remote_mcp: RemoteMCPSettings | None
     queues: tuple[Queue, ...]
     worker: WorkerSettings
     database_path: Path
@@ -61,6 +63,10 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     path = path.absolute()
     content = _read(path)
     in_file = {key: content.pop(key) for key in Settings.model_fields if key in content}
+    # The address to listen on is a deployment setting. Who can connect is file-only.
+    server = in_file.get("server")
+    if isinstance(server, dict) and "remote_mcp" in server:
+        content["server"] = {"remote_mcp": cast(dict[str, Any], server).pop("remote_mcp")}
     problems: list[dict[str, str]] = []
 
     settings = None
@@ -94,6 +100,7 @@ def load_config(path: Path, overrides: Mapping[str, Any] | None = None) -> Loade
     return LoadedConfig(
         path=path,
         settings=settings,
+        remote_mcp=declarations.server.remote_mcp,
         queues=_queues(declarations),
         worker=declarations.worker,
         database_path=database_path,
@@ -159,7 +166,7 @@ def _project(name: str, entry: ProjectEntry, base: Path) -> ProjectDeclaration:
             for repository_name, repository in sorted(entry.repositories.items())
         ),
         memberships=tuple(
-            Membership(agent=agent, role=membership.role)
+            Membership(agent=agent, role=membership.role, mcp_workflows=membership.mcp_workflows)
             for agent, membership in sorted(entry.agents.items())
         ),
         operators=tuple(entry.operators),

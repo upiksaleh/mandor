@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Any, cast
 
 from fastapi import FastAPI
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 
 from mandor.config.manifest import MANIFEST_SCHEMA
-from mandor.server.mcp import add_tools
+from mandor.server.mcp import add_remote_tools, add_tools
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "mcp-tools.json"
 
@@ -46,6 +46,31 @@ async def _tools() -> dict[str, Any]:
 
 async def test_tools_are_the_ones_agents_know() -> None:
     assert await _tools() == json.loads(FIXTURE.read_text())
+
+
+async def test_remote_tools_share_only_two_local_queries() -> None:
+    mcp = FastMCP("mandor")
+    add_remote_tools(mcp, cast(Any, None))
+    async with Client(mcp) as client:
+        remote = {tool.name: tool for tool in await client.list_tools()}
+    start = remote.pop("mandor_operation_start")
+    assert set(remote) == {"mandor_project_context", "mandor_operation_status"}
+    local = await _tools()
+    for name, tool in remote.items():
+        assert _without_texts(tool.input_schema) == local[name]["input"]
+        assert _without_texts(tool.output_schema) == local[name]["output"]
+    assert start.annotations and start.annotations.idempotent_hint
+    assert start.annotations.read_only_hint is False
+    schema = start.input_schema
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"workflow", "inputs", "idempotency_key"}
+    assert set(schema["properties"]) == {*schema["required"], "project", "repository"}
+    assert schema["properties"]["inputs"]["additionalProperties"] == {"type": "string"}
+    assert start.output_schema and set(start.output_schema["required"]) == {
+        "operation_id",
+        "state",
+        "approval_id",
+    }
 
 
 async def test_every_tool_explains_itself() -> None:

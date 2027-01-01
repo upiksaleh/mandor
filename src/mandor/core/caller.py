@@ -9,6 +9,8 @@ class Caller:
     correlation_id: str
     agent: str | None = None
     """Set when an agent asks, which may do less than an operator."""
+    remote_account: str | None = None
+    """Verified account that asked through remote MCP, if any."""
 
 
 def agent_caller(agent: str, correlation_id: str) -> Caller:

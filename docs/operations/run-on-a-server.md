@@ -135,7 +135,7 @@ The worker fetches from GitHub without you, so your credentials must work withou
 
 Skip this if mandor [asks GitHub](github-labels.md) what happened there. Then nobody outside has to reach the server.
 
-mandor only listens on the server itself. Put a web server with HTTPS in front of it that forwards nothing but `/webhooks/`. The other addresses are for [agents that ask mandor](connect-an-agent.md), and those stay on the server or come through SSH. With [Caddy](https://caddyserver.com/docs/), which also takes care of the certificate, this is the whole `Caddyfile`:
+For webhooks, keep mandor on the loopback interface and forward only `/webhooks/` through HTTPS. Local agent tokens belong on that server or in an SSH tunnel. If you also need [remote MCP with GitHub OAuth](connect-an-agent.md#connect-a-remote-agent), use its separate route list. The following `Caddyfile` configures webhooks and lets [Caddy](https://caddyserver.com/docs/) manage the certificate.
 
 ```text
 mandor.example.com {

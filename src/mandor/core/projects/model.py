@@ -21,6 +21,7 @@ class Membership:
 
     agent: str
     role: str
+    mcp_workflows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +49,12 @@ class Project:
 
     def role_of(self, agent: str) -> str | None:
         return next((member.role for member in self.memberships if member.agent == agent), None)
+
+    def allows_mcp_workflow(self, agent: str, workflow: str) -> bool:
+        return any(
+            member.agent == agent and workflow in member.mcp_workflows
+            for member in self.memberships
+        )
 
     def repository(self, name: str) -> RepositorySpec:
         """Return a repository an operation refers to. Bindings are never removed."""

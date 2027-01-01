@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 
 from mandor.core.agents.model import (
@@ -37,10 +37,17 @@ class RegisteredAgent:
 
 
 class AgentService:
-    def __init__(self, unit_of_work: UnitOfWorkFactory, clock: Clock, ids: IdGenerator) -> None:
+    def __init__(
+        self,
+        unit_of_work: UnitOfWorkFactory,
+        clock: Clock,
+        ids: IdGenerator,
+        remote_accounts: Callable[[], Awaitable[Mapping[str, str]]],
+    ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
         self._ids = ids
+        self._remote_accounts = remote_accounts
 
     async def list(self) -> Sequence[AgentClient]:
         async with self._unit_of_work() as uow:
@@ -137,6 +144,15 @@ class AgentService:
                 "`mandor agent register <agent> --new-token` prints a new one",
             )
         return agent
+
+    async def remote_caller(self, account: str | None, correlation_id: str) -> Caller:
+        """Resolve a verified account for each request, even on an existing connection."""
+        accounts = await self._remote_accounts()
+        if account and (name := accounts.get(account)):
+            async with self._unit_of_work() as uow:
+                if await uow.agents.find(name) is not None:
+                    return Caller(f"agent:{name} (github:{account})", correlation_id, name, account)
+        raise MandorError(ErrorCode.PROJECT_ACCESS_DENIED, "this account has no registered agent")
 
     async def set_default_project(self, name: str, project_name: str, caller: Caller) -> None:
         async with self._unit_of_work() as uow:

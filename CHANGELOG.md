@@ -6,7 +6,7 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 
 ### Upgrade notes
 
-- Run `mandor db migrate` to store workflow permissions and parent operation IDs.
+- Run `mandor db migrate` to store workflow permissions and parent operation IDs. Revision `0025` adds `mcp_workflows` to project memberships. Existing agents start with an empty list. Remote access stays off until you configure it.
 
 - `mandor up` runs the server and worker together. `mandor service install` installs a user
   systemd service, and `mandor status` summarizes operations without contacting the server.
@@ -18,6 +18,8 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 - Plugins that implement `CodeHost` need to accept repository references in `check` and support `status_comment`, `NewReview` and `ReviewRequest`.
 
 ### Added
+
+- [Connect a remote agent](docs/operations/connect-an-agent.md#connect-a-remote-agent) at `/remote/mcp` with GitHub OAuth. A mapped account can check project context and operation status and request workflows allowed by `mcp_workflows`. Every new request waits for operator approval. Local MCP and HTTP clients keep their existing tools and tokens.
 
 - [Triage, split issues and propose prompt improvements](docs/operations/let-ai-decide.md)
   with the new example workflows. Risk labels in merge conditions require paths.

@@ -24,7 +24,7 @@ A test enforces the table. It keeps two promises:
 
 ## The life of an operation
 
-1. `mandor workflow run`, or an event, calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
+1. `mandor workflow run`, an event, or a remote MCP request calls `OperationStart`. It finds the project, repository, and agent, renders the prompt, and stores all of it as a snapshot. Later edits of the files do not matter.
 2. The operation is `queued`, or `awaiting_approval` until somebody decides.
 3. The worker claims it with a lease and asks the runner for a git worktree. Operations for the same work item share one, so they run one after the other, and it is only removed once the work item is closed and nothing in it would be lost. When agents run as a system user of their own, the worktree belongs to a repository of that user, and mandor only reaches it through commands it runs as that user.
 4. The workflow engine works in that worktree. It ends, fails, or returns a gate, which makes the operation wait for approval again.
@@ -43,9 +43,10 @@ Every step writes an audit record in the transaction that changes the state. `ma
 
 ## The life of a request of an agent
 
-1. The gate in front of the server finds the agent a token belongs to. Without one, only webhooks get through. It creates the `Caller`, which names the agent.
+1. `TokenGate` checks the agent token on local MCP and HTTP requests. Signed webhooks have their own checks. When enabled, `RemoteRoutes` sends only the declared remote MCP and OAuth routes to FastMCP. `AgentService` maps the verified GitHub account ID to a registered agent. Both MCP endpoints use a `Caller` that names the agent.
 2. `AgentRequests` is the same for HTTP and MCP. It calls a service and turns what comes back into an answer.
 3. The service decides what this agent may see, by its role in the project. When an operator asks, the caller names no agent, and nothing is hidden.
+4. For remote starts, `OperationStart` checks that the requesting agent may ask for this workflow in the project, even on retries. It scopes the idempotency key to the account and agent and selects the executing agent by workflow role. An operator must approve each new operation before the worker can take it.
 
 ## The life of a resource
 

@@ -2,11 +2,11 @@
 
 At the end of this guide you can ask Claude Code or Codex what became of an operation, and the agent finds out by itself.
 
-You need a mandor that can already [run an agent](first-run.md), and an agent on the same computer. For one on another computer, see [below](#from-another-computer).
+Start with a mandor that can already [run an agent](first-run.md). On the same computer, follow the token setup below. For another computer, use an [SSH tunnel](#from-another-computer) or [connect a remote agent](#connect-a-remote-agent) with GitHub OAuth.
 
 ## What an agent can do
 
-With its token an agent can
+With a local token an agent can
 
 - see the projects in which `mandor.yaml` gives it a role, and all operations in them, with their prompts and results
 - change what mandor knows about the agent itself, such as its models
@@ -32,7 +32,7 @@ A token works for everybody who has it, so treat it like a password, and give ea
    export MANDOR_AGENT_TOKEN=mandor_...
    ```
 
-3. Start the server and leave it running. It needs a secret only when a workflow waits for GitHub and GitHub [sends webhooks](github-labels.md#let-github-send-webhooks):
+3. Start the server and leave it running. The local MCP endpoint needs no OAuth credentials. If GitHub [sends webhooks](github-labels.md#let-github-send-webhooks), supply the webhook secret too.
 
    ```sh
    mandor server run
@@ -99,6 +99,71 @@ The server only listens on its own computer, and the token would cross the netwo
 ```sh
 ssh -N -L 8000:127.0.0.1:8000 <server>
 ```
+
+## Connect a remote agent
+
+Use this option for a cloud client that supports Streamable HTTP and OAuth. You need a public HTTPS address and a reverse proxy in front of mandor. This example uses `https://mcp.example.org` and a project named `example`. The automated tests exercise the login flow with a stand-in for GitHub. Check the public connection with your own client before relying on it.
+
+Remote access is off by default. A remote agent can check project context and operation status. You can also let it request selected workflows. Each new request waits for you to approve it in the CLI, even when the workflow has `approval: none`. Later gates still apply. The remote endpoint has no tools to read prompts or full results, change a registration, approve, resume, cancel or publish work.
+
+### Set up the account
+
+1. [Create a GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) for login. Set its homepage to `https://mcp.example.org` and its authorization callback URL to `https://mcp.example.org/auth/callback`. The OAuth client asks for `read:user`. Keep the credentials for GitHub repository actions separate.
+2. Give only the server the OAuth client secret via `MANDOR_OAUTH_SECRET` or a private `file://` reference. Keep the server user's FastMCP data directory private and persistent. FastMCP stores encrypted OAuth state there.
+3. Run `mandor db migrate` before registering a dedicated requesting agent with `mandor agent register cloud --client remote`. Keep the local token it prints private. The cloud client signs in through GitHub. Find the numeric ID of the GitHub account you want to allow, for example with `gh api user --jq .id` while signed in as that user.
+4. Merge these entries into the existing `server` and `projects` sections of `mandor.yaml`. Replace the origin, client ID and account ID. Keep your repositories and the agent with the `developer` role that runs `implement`.
+
+   ```yaml
+   server:
+     remote_mcp:
+       base_url: https://mcp.example.org
+       client_id: your-oauth-client-id
+       credential_ref: env://MANDOR_OAUTH_SECRET
+       accounts:
+         "123": cloud
+   projects:
+     example:
+       agents:
+         cloud:
+           role: reader
+           mcp_workflows: [implement]
+   ```
+
+   Omit `mcp_workflows` for read access alone. The role name `reader` is an example. The workflow list grants permission to request work in this project. The workflow's own role selects the executing agent.
+5. Run `mandor config validate`, then restart mandor. If you run the two processes separately, restart both `mandor server run` and `mandor worker run`.
+
+### Forward the public routes
+
+Preserve the public `Host` header and pass the original paths to the server. Forward only these paths on the MCP host. Keep `/mcp`, `/api/v1` and every other path private. Avoid logging authorization headers, cookies or query strings on the proxy.
+
+| Purpose | Paths |
+| --- | --- |
+| Remote MCP | `/remote/mcp` |
+| Discovery | `/.well-known/oauth-protected-resource/remote/mcp`, `/.well-known/oauth-authorization-server` |
+| Login and consent | `/register`, `/authorize`, `/consent`, `/auth/callback`, `/token` |
+
+Check `https://mcp.example.org/.well-known/oauth-protected-resource/remote/mcp`. Its `resource` must be `https://mcp.example.org/remote/mcp`. A request to the MCP endpoint without a token should receive a `401` challenge with a link to that metadata. A `421` means the host differs from `base_url`. A `403` can mean an unexpected browser origin, an unmapped account or missing project access.
+
+### Request and verify one job
+
+Connect the client to `https://mcp.example.org/remote/mcp`, sign in with the mapped GitHub account and check `mandor_project_context` for `example`. `mandor_operation_status` shows operations in the agent's projects. Ask the client to call `mandor_operation_start` with these arguments.
+
+```json
+{
+  "project": "example",
+  "workflow": "implement",
+  "inputs": {"task": "Add one usage example to the README"},
+  "idempotency_key": "readme-example-1"
+}
+```
+
+Use text for each input. If the project has several repositories, include `repository`. If you omit `project`, the requesting agent needs a default project. Reuse the same key and arguments after a lost response. Changing the request under the same key returns `IDEMPOTENCY_CONFLICT`. Use a new key for a new job.
+
+The reply includes `operation_id`, `state` and `approval_id`. For a new request, expect `awaiting_approval`. Check `mandor approval list` in your terminal. Use `mandor approval approve <approval_id>` to inspect the prompt and confirm, or `mandor approval reject <approval_id>` to cancel. Ask the client for `mandor_operation_status` with the operation ID. `mandor audit show <operation_id>` identifies the requester and the executing agent.
+
+### Revoke access
+
+Remove an account from `accounts` to deny its next remote request. Use `accounts: {}` when removing the last account. To remove only the right to request work, set `mcp_workflows: []` and run `mandor project list` to load the updated memberships. Check pending requests separately with `mandor approval list`. To turn off the endpoint, remove `server.remote_mcp`, restart the server and remove the proxy routes. Local agents keep their tokens.
 
 ## Good to know
 
