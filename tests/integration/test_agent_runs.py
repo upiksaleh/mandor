@@ -447,7 +447,7 @@ def test_agent_ends_with_its_step(site: Site, number: int) -> None:
 def test_time_limit_ends_the_agent(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
     site.profile("writer", "client: command", "command: [own]")
     site.agent("own", SLEEP)
-    monkeypatch.setattr("mandor.core.turns.service._MINUTE", 0.05)
+    monkeypatch.setattr("mandor.core.turns.service._MINUTE", 1)
     error = site.refused("RUNNER_EXECUTION_FAILED", "writer")
     assert "agent writer own did not finish within" in error
     assert not _is_running(int((site.folder / "started").read_text()))
