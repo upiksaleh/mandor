@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fake_github import TOKEN, Access
@@ -610,6 +611,108 @@ def test_only_a_new_command_by_an_operator_can_decide_the_displayed_approval(
     assert "decided by an operator on github" in audit
     [denied] = _outcomes(operated, _comment(6, "/mandor reject", external_ref="owner/app#13"))
     assert _stored(operated, denied.operation_id)[0].state is OperationState.CANCELLED
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_each_sub_issue_gets_its_own_approval_before_work_starts(
+    operated: Path, github: Any, monkeypatch: pytest.MonkeyPatch, recover: bool
+) -> None:
+    rule = _workflow(operated)
+    rule.write_text(rule.read_text() + "may_start: [issue-to-pr]\n")
+    child_rule = _workflow(operated, "issue-to-pr")
+    child_rule.write_text(child_rule.read_text() + "approval: before_run\n")
+    [parent] = _outcomes(operated)
+    assert parent.operation_id
+    _claimed_branch(operated)
+    monkeypatch.setenv("MANDOR_OPERATION", parent.operation_id)
+
+    def start_child(title: str) -> str:
+        url = _run(
+            operated, "github", "issue", "--parent", "12", "--title", title, "--body-file", "-"
+        )
+        number = url.strip().rsplit("/", 1)[1]
+        inputs = ("--input", f"issue=owner/app#{number}", "--input", f"title={title}")
+        return _run(
+            operated, "workflow", "run", "issue-to-pr", *inputs, "--input", "body=Add it"
+        ).strip()
+
+    async def restart() -> None:
+        async with Container(operated).worker():
+            pass
+
+    with monkeypatch.context() as patch:
+        if recover:
+            # Simulate children created before their status deliveries were recorded.
+            patch.setattr("mandor.storage.operations.queue_status", AsyncMock())
+        first = start_child("CSV")
+        second = start_child("PDF")
+    if recover:
+        _dispatch(operated)
+        assert ("owner/app", 15) not in github.comments
+        asyncio.run(restart())
+    _dispatch(operated)
+    [original] = github.comments["owner/app", 12]
+    assert parent.operation_id in original["body"]
+    for number, child, title in ((15, first, "CSV"), (16, second, "PDF")):
+        [shown] = github.comments["owner/app", number]
+        assert child in shown["body"] and f"Title: {title}" in shown["body"]
+        assert "Waiting for an operator" in shown["body"]
+
+    [early] = _outcomes(
+        operated,
+        _comment(
+            1, "/mandor approve", external_ref="owner/app#15", occurred_at=LABELED.occurred_at
+        ),
+    )
+    assert early.error is ErrorCode.APPROVAL_REQUIRED
+    [decision] = _outcomes(operated, _comment(2, "/mandor approve", external_ref="owner/app#15"))
+    assert decision.operation_id == first
+    asyncio.run(restart())
+    _dispatch(operated)
+    assert _stored(operated, first)[0].state is OperationState.QUEUED
+    assert _stored(operated, second)[0].state is OperationState.AWAITING_APPROVAL
+    [updated] = github.comments["owner/app", 15]
+    assert "**queued**" in updated["body"]
+    [waiting] = github.comments["owner/app", 16]
+    assert second in waiting["body"] and "**awaiting_approval**" in waiting["body"]
+
+
+def test_child_on_the_same_work_item_replies_in_the_parents_thread(
+    operated: Path, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rule = _workflow(operated, "revise")
+    rule.write_text(rule.read_text() + "may_start: [implement]\n")
+    [parent] = _outcomes(operated, REVIEWED)
+    assert parent.operation_id
+    _claimed_branch(operated)
+    monkeypatch.setenv("MANDOR_OPERATION", parent.operation_id)
+    child = _run(operated, "workflow", "run", "implement", "--input", "task=x").strip()
+    _dispatch(operated)
+    comments = github.comments["owner/app", 13]
+    assert len(comments) == 2
+    assert any(child in comment["body"] for comment in comments)
+    assert any(parent.operation_id in comment["body"] for comment in comments)
+
+
+def test_private_parent_does_not_publish_a_child_prompt(
+    operated: Path, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rule = _workflow(operated)
+    rule.write_text(rule.read_text() + "may_start: [issue-to-pr]\n")
+    child_rule = _workflow(operated, "issue-to-pr")
+    child_rule.write_text(child_rule.read_text() + "approval: before_run\n")
+    parent = _run(
+        operated, "workflow", "run", "implement", "--project", "example", "--input", "task=x"
+    ).strip()
+    _claimed_branch(operated)
+    _receive(operated, replace(LABELED, after=()))
+    _dispatch(operated)
+    monkeypatch.setenv("MANDOR_OPERATION", parent)
+    inputs = ("--input", "issue=owner/app#12", "--input", "title=Private", "--input", "body=x")
+    child = _run(operated, "workflow", "run", "issue-to-pr", *inputs).strip()
+    assert _stored(operated, child)[0].work_item_id
+    _dispatch(operated)
+    assert not github.comments
 
 
 def test_an_undelivered_or_truncated_prompt_cannot_be_approved(operated: Path, github: Any) -> None:

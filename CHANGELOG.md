@@ -17,6 +17,10 @@ The first version. The [quick start](docs/operations/quick-start.md) shows how t
 - Run `mandor db migrate` before starting this version. Existing projects have comment commands and status comments turned off. See [Work from GitHub](docs/operations/work-from-github.md) to enable them and update your workflow examples.
 - Plugins that implement `CodeHost` need to accept repository references in `check` and support `status_comment`, `NewReview` and `ReviewRequest`.
 
+### Fixed
+
+- Child workflows now post status and approval requests on their own GitHub issues when the parent has status comments enabled. Restarting the worker also delivers missing requests for pending child approvals.
+
 ### Added
 
 - [Connect a remote agent](docs/operations/connect-an-agent.md#connect-a-remote-agent) at `/remote/mcp` with GitHub OAuth. A mapped account can check project context and operation status and request workflows allowed by `mcp_workflows`. Every new request waits for operator approval. Local MCP and HTTP clients keep their existing tools and tokens.

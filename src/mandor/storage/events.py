@@ -88,14 +88,38 @@ async def queue_status(session: AsyncSession, change: OperationChange) -> None:
     )
     if not project_id:
         return
-    # The issue and its pull request share a work item. Answer where this operation started.
-    ref = await session.scalar(
-        select(OutboxEventRow.external_ref).where(
-            OutboxEventRow.correlation_id == op.correlation_id,
-            OutboxEventRow.source == "github",
-            OutboxEventRow.work_item_id == op.work_item_id,
+    # A workflow starts its children directly. Reuse the parent's destination only
+    # for the same work item, and address a new sub-issue by its own stored reference.
+    if op.parent_operation_id:
+        parent = await session.scalar(
+            select(OutboxEventRow).where(
+                OutboxEventRow.source == "mandor",
+                OutboxEventRow.delivery_id == op.parent_operation_id,
+                OutboxEventRow.project_id == project_id,
+                OutboxEventRow.repository == op.repository,
+            )
         )
-    )
+        if not parent:
+            # A workflow started privately must not publish its children's prompts.
+            return
+        ref = parent.external_ref
+        if parent.work_item_id != op.work_item_id:
+            ref = await session.scalar(
+                select(WorkItemRow.external_ref).where(
+                    WorkItemRow.work_item_id == op.work_item_id,
+                    WorkItemRow.project_id == project_id,
+                    WorkItemRow.provider == "github",
+                )
+            )
+    else:
+        # The issue and its pull request share a work item. Answer where the event happened.
+        ref = await session.scalar(
+            select(OutboxEventRow.external_ref).where(
+                OutboxEventRow.correlation_id == op.correlation_id,
+                OutboxEventRow.source == "github",
+                OutboxEventRow.work_item_id == op.work_item_id,
+            )
+        )
     if not ref:
         return
     values: dict[str, Any] = dict(
@@ -158,6 +182,10 @@ class SqlEventRepository:
             .limit(1)
         )
         return _to_event(row) if row else None
+
+    async def restore_status(self, change: OperationChange) -> None:
+        if not await self.is_known("mandor", change.operation.operation_id):
+            await queue_status(self._session, change)
 
     async def pending_status(self) -> Sequence[Event]:
         rows = await self._session.scalars(

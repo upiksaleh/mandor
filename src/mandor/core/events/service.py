@@ -14,7 +14,7 @@ from mandor.core.events.model import Event, EventOutcome, WorkItem
 from mandor.core.ids import IdGenerator, IdPrefix
 from mandor.core.merging.service import MergeService
 from mandor.core.operations.control import OperationControl
-from mandor.core.operations.model import Operation, OperationState
+from mandor.core.operations.model import Operation, OperationChange, OperationState
 from mandor.core.operations.start import OperationStart, StartOperation
 from mandor.core.projects.model import Project, RepositoryBinding
 from mandor.core.unit_of_work import UnitOfWork, UnitOfWorkFactory
@@ -363,6 +363,19 @@ class EventService:
         except MandorError as error:
             return EventOutcome(workflow=workflow, error=error.code, reason=error.message)
         return EventOutcome(workflow=workflow, operation_id=operation.operation_id)
+
+    async def restore_child_approvals(self) -> None:
+        """Older workers queued status comments for the parent alone."""
+        async with self._unit_of_work() as uow:
+            for approval in await uow.approvals.pending():
+                if approval.displayed_at or approval.expires_at <= self._clock.now():
+                    continue
+                operation = await uow.operations.find(approval.operation_id)
+                if not operation or not operation.parent_operation_id or not operation.work_item_id:
+                    continue
+                history = await uow.operations.events(operation.operation_id)
+                await uow.events.restore_status(OperationChange(operation, history[-1]))
+            await uow.commit()
 
     async def send_status(self) -> None:
         """Retry outstanding deliveries independently of running operations."""

@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from mandor.core.operations.model import OperationChange
 from mandor.sdk.errors import ErrorCode
 from mandor.sdk.event_source import WorkItemContent
 
@@ -110,6 +111,10 @@ class EventRepository(Protocol):
         ...
 
     async def oldest_waiting(self) -> Event | None: ...
+
+    async def restore_status(self, change: OperationChange) -> None:
+        """Queue the current state only if the operation never had a status delivery."""
+        ...
 
     async def pending_status(self) -> Sequence[Event]: ...
 

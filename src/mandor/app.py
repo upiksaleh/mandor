@@ -197,6 +197,11 @@ class Container:
                 )
                 application = self._application(config, unit_of_work, found)
                 events = application.events
+                send_status = (
+                    events.send_status if any(p.status_comments for p in config.projects) else None
+                )
+                if send_status is not None:
+                    await events.restore_child_approvals()
                 worktrees = self._worktrees(config, unit_of_work, runner)
                 yield Worker(
                     leases,
@@ -211,9 +216,7 @@ class Container:
                     parallel=config.worker.parallel,
                     per_agent=config.worker.per_agent,
                     tidy=partial(worktrees.tidy, self.caller),
-                    status=events.send_status
-                    if any(p.status_comments for p in config.projects)
-                    else None,
+                    status=send_status,
                     clock=self.clock,
                     cleanup_logs=partial(self._cleanup_logs, config, unit_of_work),
                 )

@@ -50,8 +50,10 @@ Reply `/mandor run split-issue`. Check the ordered proposal in the approval prom
 With status comments enabled, a project operator can reply `/mandor approve` or
 `/mandor reject` after the proposal appears. On approval the workflow creates up to ten
 GitHub sub-issues and starts one `issue-to-pr` per sub-issue, each with its own worktree
-and plan approval. The order is the order of submission. Workers can run independent
-tasks in parallel.
+and plan approval. When `status_comments` is on, check each sub-issue for its own
+status comment. Reply there after the full approval appears. If you use `approval: before_run`,
+first decide whether the agent may plan the work. You decide on the plan separately.
+The order is the order of submission. Workers can run independent tasks in parallel.
 
 Use `mandor operation status <id>` to see the parent or its children. A shell step may
 run `mandor workflow run` for an allowed workflow in the same repository. A child cannot
